@@ -3,6 +3,7 @@ User URLs for VideoKYC
 """
 from django.urls import path
 from .views import (
+    ChangeMobileNumberView,
     CustomTokenObtainPairView,
     UserRegisterView,
     BankOfficerRegisterView,
@@ -20,5 +21,6 @@ urlpatterns = [
     path('profile/', UserProfileView.as_view(), name='profile'),
     path('password/change/', PasswordChangeView.as_view(), name='password-change'),
     path('logout/', UserLogoutView.as_view(), name='logout'),
+    path('change-mobile/', ChangeMobileNumberView.as_view(), name='change-mobile'),
 ]
 

@@ -134,7 +134,7 @@ const CustomerKYCPage: React.FC = () => {
     if (camera && microphone) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720, facingMode: 'user' },
+          video: { width: 700, height: 720, facingMode: 'user' },
           audio: { echoCancellation: true, noiseSuppression: true },
         });
         setLocalStream(stream);
@@ -152,7 +152,7 @@ const CustomerKYCPage: React.FC = () => {
     // Use wss:// when page is loaded over HTTPS, ws:// otherwise
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     // Include JWT token for authentication
-    const wsUrl = `${protocol}//${window.location.host}/ws/kyc/${sessionId}/?token=${accessToken}`;
+    const wsUrl = `${protocol}//${window.location.host}/kycvideocall/ws/kyc/${sessionId}/?token=${accessToken}`;
     console.log('WebSocket URL:', wsUrl);
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;

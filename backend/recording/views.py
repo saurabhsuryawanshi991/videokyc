@@ -33,6 +33,11 @@ class RecordingUploadView(views.APIView):
         session = get_object_or_404(Session, id=serializer.validated_data['session_id'])
         recording_file = serializer.validated_data['recording_file']
 
+        file_content = recording_file.read()
+        file_size = len(file_content)
+        file_hash = hashlib.sha256(file_content).hexdigest()
+
+        # Create recording instance
         recording = SessionRecording(
             status=RecordingStatus.COMPLETED,
             started_at=serializer.validated_data.get('started_at'),
@@ -40,55 +45,57 @@ class RecordingUploadView(views.APIView):
             session=session
         )
 
-        from django.db import connection, reset_queries
-        reset_queries()
-
+        # Save first to generate ID and unique_id
         try:
             recording.save()
         except Exception as e:
-            logger.error(f"\n!!! SAVE FAILED: {e} !!!", exc_info=True)
-            for query in connection.queries:
-                sql = query.get('sql', '').lower()
-                if 'session_recordings' in sql:
-                    logger.error("\n--- FAILED SQL QUERY ---")
-                    logger.error(f"SQL: {query.get('sql')}")
-                    if 'params' in query:
-                        logger.error(f"PARAMS: {query['params']}")
-                    logger.error(f"TIME: {query.get('time')}")
-                    logger.error("------------------------\n")
-            raise e
+            logger.error(f"Failed to save recording metadata: {str(e)}", exc_info=True)
+            raise
 
+        # Prepare file path
         upload_dir = os.path.join(settings.MEDIA_ROOT, 'recording')
         os.makedirs(upload_dir, exist_ok=True)
         file_name = f"{recording.unique_id}.webm"
         file_path = os.path.join(upload_dir, file_name)
 
-        file_hash = hashlib.sha256()
-        file_size = 0
+        # Write file to disk
         with open(file_path, 'wb+') as destination:
-            for chunk in recording_file.chunks():
-                destination.write(chunk)
-                file_hash.update(chunk)
-                file_size += len(chunk)
+            destination.write(file_content)
 
+        # Update recording with file info
         recording.file_path = file_path
         recording.file_size = file_size
-        recording.file_hash_sha256 = file_hash.hexdigest()
+        recording.file_hash_sha256 = file_hash
 
         try:
             recording.save()
         except Exception as e:
-            logger.error(f"\n!!! SAVE FAILED on file update: {e} !!!", exc_info=True)
-            for query in connection.queries:
-                sql = query.get('sql', '').lower()
-                if 'session_recordings' in sql:
-                    logger.error("\n--- FAILED SQL QUERY ---")
-                    logger.error(f"SQL: {query.get('sql')}")
-                    if 'params' in query:
-                        logger.error(f"PARAMS: {query['params']}")
-                    logger.error(f"TIME: {query.get('time')}")
-                    logger.error("------------------------\n")
-            raise e
+            logger.error(f"Failed to update recording with file details: {str(e)}", exc_info=True)
+            raise
+
+        # Upload to DMS if applicable
+        customer = session.customer
+        use_dms = customer.imported_from_crm and customer.application_id
+        print(use_dms, customer.application_id, 'these are the customer parameters and their values')
+        if use_dms:
+            try:
+                from utils.dms_service import DMSService
+                dms_file_name = f"recording_{customer.application_id}_{timezone.now().strftime('%Y%m%d_%H%M%S')}.webm"
+                dms_result = DMSService.upload_recording(
+                    file_content=file_content,
+                    file_name=dms_file_name,
+                    application_id=customer.application_id
+                )
+                print(dms_result, 'dms result matters')
+                if dms_result.get('success'):
+                    dms_id = dms_result.get('dms_id')
+                    customer.dms_recording_id = dms_id
+                    customer.save(update_fields=['dms_recording_id'])
+                    logger.info(f"Recording uploaded to DMS: DMS ID: {dms_id} for customer {customer.email}")
+                else:
+                    logger.warning(f"DMS upload returned failure: {dms_result.get('message')}")
+            except Exception as e:
+                logger.error(f"Failed to upload recording to DMS: {str(e)}")
 
         log_audit(
             request=request,
@@ -105,7 +112,10 @@ class RecordingUploadView(views.APIView):
         # Update session recording_captured flag
         session.recording_captured = True
         session.save(update_fields=['recording_captured'])
-        
+
+        # Format file size for logging
+        file_size_formatted = f"{file_size} bytes"
+
         # Create action log for recording capture
         try:
             SessionActionLog.objects.create(

@@ -8,6 +8,7 @@ import MicIcon from '@mui/icons-material/Mic';
 import MicOffIcon from '@mui/icons-material/MicOff';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
 import LocationOffIcon from '@mui/icons-material/LocationOff';
+import CancelIcon from '@mui/icons-material/Cancel';
 
 interface ConsentFormProps {
   consentGiven: boolean;
@@ -23,7 +24,9 @@ interface PermissionStatus {
 }
 
 const ConsentForm: React.FC<ConsentFormProps> = ({ consentGiven, onConsentChange, onSubmit, onPermissionsGranted }) => {
+
   const [isCheckingPermissions, setIsCheckingPermissions] = useState(true);
+  const [consentGivenTick, setConsentGivenTick] = useState(false);
   const [permissions, setPermissions] = useState<PermissionStatus>({
     camera: null,
     microphone: null,
@@ -32,6 +35,9 @@ const ConsentForm: React.FC<ConsentFormProps> = ({ consentGiven, onConsentChange
 
   useEffect(() => {
     checkPermissions();
+    if(consentGiven) {
+      setConsentGivenTick(consentGiven);
+    }
   }, []);
 
   const checkPermissions = async () => {
@@ -174,53 +180,54 @@ const ConsentForm: React.FC<ConsentFormProps> = ({ consentGiven, onConsentChange
           Permissions Required
         </Typography>
         
-        {isCheckingPermissions ? (
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', py: 2 }}>
-            <CircularProgress size={24} sx={{ mr: 1 }} />
-            <Typography variant="body2">Checking permissions...</Typography>
-          </Box>
-        ) : (
-          <>
-            {/* Camera Permission */}
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 1.5, p: 1, bgcolor: permissions.camera ? 'success.light' : 'error.light', borderRadius: 1 }}>
-              {permissions.camera ? <VideocamIcon color="success" /> : <VideocamOffIcon color="error" />}
-              <Typography variant="body2" sx={{ ml: 1, flex: 1 }}>
-                Camera
-              </Typography>
-              {permissions.camera ? (
-                <Typography variant="caption" color="success.main">Enabled</Typography>
-              ) : (
-                <Typography variant="caption" color="error.main">Required</Typography>
-              )}
-            </Box>
+        <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center' }}>
+  
+        {/* Camera */}
+        <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          {permissions.camera ? (
+            <>
+              <VideocamIcon color="success" />
+              <CheckCircleIcon color="success" sx={{ ml: 0.5 }} />
+            </>
+          ) : (
+            <>
+              <VideocamOffIcon color="error" />
+              <CancelIcon color="error" sx={{ ml: 0.5 }} />
+            </>
+          )}
+        </Box>
 
-            {/* Microphone Permission */}
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 1.5, p: 1, bgcolor: permissions.microphone ? 'success.light' : 'error.light', borderRadius: 1 }}>
-              {permissions.microphone ? <MicIcon color="success" /> : <MicOffIcon color="error" />}
-              <Typography variant="body2" sx={{ ml: 1, flex: 1 }}>
-                Microphone
-              </Typography>
-              {permissions.microphone ? (
-                <Typography variant="caption" color="success.main">Enabled</Typography>
-              ) : (
-                <Typography variant="caption" color="error.main">Required</Typography>
-              )}
-            </Box>
+        {/* Microphone */}
+        <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          {permissions.microphone ? (
+            <>
+              <MicIcon color="success" />
+              <CheckCircleIcon color="success" sx={{ ml: 0.5 }} />
+            </>
+          ) : (
+            <>
+              <MicOffIcon color="error" />
+              <CancelIcon color="error" sx={{ ml: 0.5 }} />
+            </>
+          )}
+        </Box>
 
-            {/* Location Permission */}
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 1, p: 1, bgcolor: permissions.location ? 'success.light' : 'error.light', borderRadius: 1 }}>
-              {permissions.location ? <LocationOnIcon color="success" /> : <LocationOffIcon color="error" />}
-              <Typography variant="body2" sx={{ ml: 1, flex: 1 }}>
-                Location
-              </Typography>
-              {permissions.location ? (
-                <Typography variant="caption" color="success.main">Enabled</Typography>
-              ) : (
-                <Typography variant="caption" color="error.main">Required</Typography>
-              )}
-            </Box>
-          </>
-        )}
+        {/* Location */}
+        <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          {permissions.location ? (
+            <>
+              <LocationOnIcon color="success" />
+              <CheckCircleIcon color="success" sx={{ ml: 0.5 }} />
+            </>
+          ) : (
+            <>
+              <LocationOffIcon color="error" />
+              <CancelIcon color="error" sx={{ ml: 0.5 }} />
+            </>
+          )}
+        </Box>
+
+      </Box>
 
         {/* Retry Button */}
         {(!allPermissionsGranted && !isCheckingPermissions) && (
@@ -253,57 +260,63 @@ const ConsentForm: React.FC<ConsentFormProps> = ({ consentGiven, onConsentChange
         </Alert>
       )}
 
-      <Paper variant="outlined" sx={{ p: 2, mb: 2, maxHeight: 200, overflow: 'auto' }}>
-        <List dense>
-          {consentPoints.map((point, index) => (
-            <ListItem key={index} sx={{ py: 0.5 }}>
-              <ListItemIcon sx={{ minWidth: 32 }}>
-                <CheckCircleOutlineIcon color="primary" fontSize="small" />
-              </ListItemIcon>
-              <ListItemText 
-                primary={point} 
-                primaryTypographyProps={{ variant: 'body2' }}
+      {(!consentGiven &&
+        <Paper variant="outlined" sx={{ p: 2, mb: 2, maxHeight: 200, overflow: 'auto' }}>
+          <List dense>
+            {consentPoints.map((point, index) => (
+              <ListItem key={index} sx={{ py: 0.5 }}>
+                <ListItemIcon sx={{ minWidth: 32 }}>
+                  <CheckCircleOutlineIcon color="primary" fontSize="small" />
+                </ListItemIcon>
+                <ListItemText 
+                  primary={point} 
+                  primaryTypographyProps={{ variant: 'body2' }}
+                />
+              </ListItem>
+            ))}
+          </List>
+        </Paper>
+      )}
+
+      {!consentGiven && (
+        <>
+          <Paper 
+            variant="outlined" 
+            sx={{ 
+              p: 2, 
+              mb: 2, 
+              bgcolor: 'warning.light', 
+              border: '1px solid',
+              borderColor: 'warning.main' 
+            }}
+          >
+            <Typography variant="body2" fontWeight={500}>
+              Important Notice:
+            </Typography>
+            <Typography variant="body2">
+              This Video KYC session is being conducted in compliance with RBI V-CIP guidelines. 
+              The entire session will be recorded and stored securely. False information may lead 
+              to rejection of your application and legal action.
+            </Typography>
+          </Paper>
+
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={consentGivenTick}
+                onChange={(e) => setConsentGivenTick(e.target.checked)}
+                color="primary"
+                disabled={!canCheckConsent}
               />
-            </ListItem>
-          ))}
-        </List>
-      </Paper>
-
-      <Paper 
-        variant="outlined" 
-        sx={{ 
-          p: 2, 
-          mb: 2, 
-          bgcolor: 'warning.light', 
-          border: '1px solid',
-          borderColor: 'warning.main' 
-        }}
-      >
-        <Typography variant="body2" fontWeight={500}>
-          Important Notice:
-        </Typography>
-        <Typography variant="body2">
-          This Video KYC session is being conducted in compliance with RBI V-CIP guidelines. 
-          The entire session will be recorded and stored securely. False information may lead 
-          to rejection of your application and legal action.
-        </Typography>
-      </Paper>
-
-      <FormControlLabel
-        control={
-          <Checkbox
-            checked={consentGiven}
-            onChange={(e) => onConsentChange(e.target.checked)}
-            color="primary"
-            disabled={!canCheckConsent}
+            }
+            label={
+              <Typography variant="body2" color={canCheckConsent ? 'text.primary' : 'text.disabled'}>
+                I have read and agree to all the above terms and consent to proceed with Video KYC verification.
+              </Typography>
+            }
           />
-        }
-        label={
-          <Typography variant="body2" color={canCheckConsent ? 'text.primary' : 'text.disabled'}>
-            I have read and agree to all the above terms and consent to proceed with Video KYC verification.
-          </Typography>
-        }
-      />
+        </>
+      )}
 
       {!canCheckConsent && !isCheckingPermissions && (
         <Typography variant="caption" color="error" sx={{ display: 'block', mb: 1 }}>
@@ -315,10 +328,10 @@ const ConsentForm: React.FC<ConsentFormProps> = ({ consentGiven, onConsentChange
         variant="contained"
         fullWidth
         onClick={onSubmit}
-        disabled={!consentGiven || !allPermissionsGranted || isCheckingPermissions}
+        disabled={!consentGivenTick || !allPermissionsGranted || isCheckingPermissions}
         sx={{ mt: 2 }}
       >
-        {isCheckingPermissions ? 'Checking Permissions...' : 'Give Consent & Proceed'}
+        {consentGiven ? 'Consent given' : (isCheckingPermissions ? 'Checking Permissions...' : 'Give Consent & Proceed')}
       </Button>
     </Box>
   );

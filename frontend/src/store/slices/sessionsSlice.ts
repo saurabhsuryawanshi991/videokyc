@@ -1,6 +1,9 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
 import { sessionsApi } from '../../services/api';
 import { Session, SessionActionLog } from '../../types';
+import { KYCStep } from "../sessionWorkflow";
+
+export type Step = "PAN" | "SELFIE" | "PHRASE" | "COMPLETED";
 
 interface CustomerCheckResult {
   customer_exists: boolean;
@@ -43,7 +46,9 @@ interface SessionsState {
   isLoading: boolean;
   isCheckingCustomer: boolean;
   isLoadingLogs: boolean;
+  isImportingDLP: boolean;
   error: string | null;
+  currentStep: KYCStep;
   pagination: {
     count: number;
     next: string | null;
@@ -60,7 +65,9 @@ const initialState: SessionsState = {
   isLoading: false,
   isCheckingCustomer: false,
   isLoadingLogs: false,
+  isImportingDLP: false,
   error: null,
+  currentStep: 'CONSENT',
   pagination: {
     count: 0,
     next: null,
@@ -71,10 +78,11 @@ const initialState: SessionsState = {
 export const fetchSessions = createAsyncThunk(
   'sessions/fetchSessions',
   async (params: Record<string, string> | undefined, { rejectWithValue }) => {
-    console.log('sessionsSlice: fetchSessions called with params:', params);
+    console.log('Fetching sessions with params:', params); // Debug log
     try {
+      console.log('Calling API to fetch sessions...'); // Debug log
       const response = await sessionsApi.list(params);
-      console.log('sessionsSlice: API response received:', response.data);
+      console.log(response.data, 'Response from API'); // Debug log
       return response.data;
     } catch (error: unknown) {
       const err = error as { response?: { data?: { detail?: string } } };
@@ -118,6 +126,7 @@ export const adminCreateSession = createAsyncThunk(
       customer_first_name?: string;
       customer_last_name?: string;
       scheduled_at?: string;
+      application_id?: string;
     },
     { rejectWithValue }
   ) => {
@@ -153,6 +162,36 @@ export const searchDLPCustomers = createAsyncThunk(
     } catch (error: unknown) {
       const err = error as { response?: { data?: { message?: string } } };
       return rejectWithValue(err.response?.data?.message || 'Failed to search DLP customers');
+    }
+  }
+);
+
+export const bulkImportDLP = createAsyncThunk(
+  'sessions/bulkImportDLP',
+  async (
+    arg: { email: string; assignto_ids?: number[] },
+    { rejectWithValue }
+  ) => {
+    try {
+      const response = await sessionsApi.bulkImportDLP(
+        arg.email,
+        arg.assignto_ids
+      );
+
+      return response.data;
+    } catch (error: unknown) {
+      const err = error as {
+        response?: {
+          data?: {
+            message?: string;
+          };
+        };
+      };
+
+      return rejectWithValue(
+        err.response?.data?.message ||
+        'Failed to import DLP customers'
+      );
     }
   }
 );
@@ -214,20 +253,23 @@ export const fetchActionLogs = createAsyncThunk(
   async (id: string, { rejectWithValue }) => {
     try {
       const response = await sessionsApi.getActionLogs(id);
-      console.log('fetchActionLogs API response:', response.data);
+
       // Handle both paginated and non-paginated responses
       const data = response.data;
-      console.log('fetchActionLogs data:', data);
+
       if (Array.isArray(data)) {
+        console.log(data, 'data in session slice')
         return data as SessionActionLog[];
       }
+
       // If paginated response with 'results' field
       if (data && typeof data === 'object' && 'results' in data) {
+        console.log((data as { results: SessionActionLog[] }).results, 'data in session slice')
         return (data as { results: SessionActionLog[] }).results;
       }
       return [] as SessionActionLog[];
     } catch (error: unknown) {
-      console.log('fetchActionLogs error:', error);
+
       const err = error as { response?: { data?: { detail?: string } } };
       return rejectWithValue(err.response?.data?.detail || 'Failed to fetch action logs');
     }
@@ -259,6 +301,12 @@ const sessionsSlice = createSlice({
     clearDLPSearchResults: (state) => {
       state.dlpSearchResults = [];
     },
+    setStep: (state, action: PayloadAction<KYCStep>) => {
+      state.currentStep = action.payload;
+    },
+    resetStep: (state) => {
+      state.currentStep = 'CONSENT';
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -281,10 +329,12 @@ const sessionsSlice = createSlice({
       })
       .addCase(fetchSession.fulfilled, (state, action) => {
         state.currentSession = action.payload;
+        state.currentStep = action.payload.current_step;
       })
       .addCase(createSession.fulfilled, (state, action) => {
         state.sessions.unshift(action.payload);
         state.currentSession = action.payload;
+        state.currentStep = action.payload.current_step;
       })
       .addCase(adminCreateSession.pending, (state) => {
         state.isLoading = true;
@@ -323,6 +373,17 @@ const sessionsSlice = createSlice({
         state.isCheckingCustomer = false;
         state.dlpSearchResults = [];
       })
+      .addCase(bulkImportDLP.pending, (state) => {
+        state.isImportingDLP = true;
+        state.error = null;
+      })
+      .addCase(bulkImportDLP.fulfilled, (state, action) => {
+        state.isImportingDLP = false;
+      })
+      .addCase(bulkImportDLP.rejected, (state, action) => {
+        state.isImportingDLP = false;
+        state.error = action.payload as string;
+      })
       .addCase(startSession.fulfilled, (state, action) => {
         state.currentSession = action.payload;
       })
@@ -347,6 +408,6 @@ const sessionsSlice = createSlice({
   },
 });
 
-export const { setCurrentSession, updateSession, clearError, clearCustomerCheck, clearDLPSearchResults } = sessionsSlice.actions;
+export const { setStep, resetStep, setCurrentSession, updateSession, clearError, clearCustomerCheck, clearDLPSearchResults } = sessionsSlice.actions;
 export default sessionsSlice.reducer;
 

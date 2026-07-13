@@ -1,6 +1,6 @@
 import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const API_BASE_URL = '/kycvideocall/api';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -8,6 +8,14 @@ const api = axios.create({
     'Content-Type': 'application/json',
   },
 });
+
+const refreshApi = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
 
 // Function to get store - lazy loaded to avoid circular dependency
 let getStore: (() => any) | null = null;
@@ -55,9 +63,11 @@ api.interceptors.response.use(
 
       if (refreshToken) {
         try {
-          const response = await axios.post(`${API_BASE_URL}/auth/token/refresh/`, {
+          const response = await refreshApi.post(`/auth/token/refresh/`, {
             refresh: refreshToken,
           });
+
+          console.log(response.data, 'the response data from the token refresh endpoint');
 
           const { access } = response.data;
 
@@ -105,6 +115,9 @@ export const authApi = {
   refreshToken: (refresh: string) =>
     api.post('/auth/token/refresh/', { refresh }),
 
+  changeMobileNumber: (newPhone: string, accessToken: string) =>
+    api.post('/users/change-mobile/', { new_phone: newPhone }, { headers: { 'X-Session-Token': accessToken } }),
+
   verifyToken: (token: string) =>
     api.post('/auth/token/verify/', { token }),
 
@@ -120,7 +133,7 @@ export const authApi = {
 // Sessions API
 export const sessionsApi = {
   list: (params?: Record<string, string>) => {
-    console.log('API: sessionsApi.list called with params:', params);
+    console.log('api seision sdhdhfururu with params:', params);
     return api.get('/sessions/', { params });
   },
 
@@ -142,6 +155,9 @@ export const sessionsApi = {
 
   searchDLPCustomers: (searchQuery: string, searchType: 'mobile' | 'email' = 'email') =>
     api.post('/sessions/search-dlp/', { search_query: searchQuery, search_type: searchType }),
+
+  bulkImportDLP: (email: string, assignto_ids?: number[]) =>
+    api.post('/sessions/import-dlp/', { email, assignto_ids }),
 
   update: (id: string, data: Partial<{ status: string }>) =>
     api.patch(`/sessions/${id}/`, data),
@@ -280,9 +296,27 @@ export const verificationApi = {
     });
   },
 
+  // Upload recording capture (video of entire session)
+  uploadRecordingCapture: (session_id: string, file: File) => {
+    const formData = new FormData();
+    formData.append('session_id', session_id);
+    formData.append('recording_file', file);
+    return api.post('/verification/id/recording-capture/', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+
   // PAN Extract and Match - extracts PAN data and matches with selfie
   panExtractAndMatch: (session_id: string) =>
-    api.post('/verification/face/pan/extract-and-match/', { session_id }),
+      api.post('/verification/face/pan/extract-and-match/', { session_id }),
+
+
+  // Download document from DMS
+  downloadDmsDocument: (dmsId: string) => {
+    return api.get(`/verification/dms/download/${dmsId}`, {
+      responseType: 'blob'
+    });
+  },
 };
 
 // Transcript API

@@ -18,14 +18,24 @@ import MicOffIcon from '@mui/icons-material/MicOff';
 import VideocamIcon from '@mui/icons-material/Videocam';
 import VideocamOffIcon from '@mui/icons-material/VideocamOff';
 import CallEndIcon from '@mui/icons-material/CallEnd';
-import { sessionsApi, verificationApi } from '../../services/api';
+import { authApi, sessionsApi, verificationApi } from '../../services/api';
 import { getIPAddress } from '../../utils/ipUtils';
 import VideoPanel from '../../components/kyc/VideoPanel';
 import ConsentForm from '../../components/kyc/ConsentForm';
 import DocumentUpload from '../../components/kyc/DocumentUpload';
 import PhraseVerification from '../../components/kyc/PhraseVerification';
 import { addNotification } from '../../store/slices/uiSlice';
-import { useAppDispatch } from '../../hooks';
+import { useAppDispatch, useAppSelector } from '../../hooks';
+import {
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
+} from '@mui/material';
+import { stepIndexMap } from '@/utils/stepConfig';
+import { stepCameraMap } from '../../utils/stepConfig';
+import { Session } from '../../types';
 
 const steps = ['Consent', 'Photo Capture', 'PAN Capture', 'Face Match', 'Movement Challenges', 'Phrase Verification'];
 
@@ -36,7 +46,7 @@ const PublicKYCPage: React.FC = () => {
   const [activeStep, setActiveStep] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [session, setSession] = useState<any>(null);
+  const [session, setSession] = useState<Session | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [isMuted, setIsMuted] = useState(false);
@@ -59,29 +69,44 @@ const PublicKYCPage: React.FC = () => {
   const lastQualityUpdateRef = useRef<number>(0);
   const [currentPhrase, setCurrentPhrase] = useState<string | null>(null);
   const [phraseExpiresAt, setPhraseExpiresAt] = useState<string | null>(null);
+  const [openMobileDialog, setOpenMobileDialog] = useState(false);
+  const [mobileNumber, setMobileNumber] = useState('');
 
   // Get access token from session storage
   const accessToken = sessionStorage.getItem('sessionAccessToken');
   const storedSessionId = sessionStorage.getItem('sessionId');
 
   // Initialize step based on session data when available
+  // useEffect(() => {
+  //   if (session) {
+  //     setConsentGiven(session.consent_given || false);
+  //     let step = 0;
+  //     if (session.consent_given) step = 1;
+  //     if (session.photo_captured) step = 2;
+  //     if (session.id_verified) step = 3;
+  //     if (session.face_matched) step = 4;
+  //     if (session.movement_verified) step = 5;
+  //     if (session.phrase_verified) step = 6;
+  //     // Cap at steps.length - 1 = 5
+  //     setActiveStep(Math.min(step, steps.length - 1));
+  //   }
+  // }, [session]);
+
   useEffect(() => {
-    if (session) {
-      setConsentGiven(session.consent_given || false);
-      let step = 0;
-      if (session.consent_given) step = 1;
-      if (session.photo_captured) step = 2;
-      if (session.id_verified) step = 3;
-      if (session.face_matched) step = 4;
-      if (session.movement_verified) step = 5;
-      if (session.phrase_verified) step = 6;
-      // Cap at steps.length - 1 = 5
-      setActiveStep(Math.min(step, steps.length - 1));
+    if (!session) return;
+
+    setConsentGiven(session.consent_given || false);
+
+    console.log(session.current_step, session, 'this is the current steps and session value');
+    
+    // 🔥 NEW LOGIC (uses backend step)
+    if (session.current_step) {
+      setActiveStep(stepIndexMap[session.current_step] ?? 0);
     }
   }, [session]);
 
+  // Validate access token on mount
   useEffect(() => {
-    // Validate access token
     if (!accessToken || storedSessionId !== sessionId) {
       navigate(`/join/${sessionId}`);
       return;
@@ -97,12 +122,10 @@ const PublicKYCPage: React.FC = () => {
       return;
     }
 
-    loadSessionAndInitialize();
-
     return () => {
       cleanup();
     };
-  }, [sessionId, accessToken]);
+  }, [sessionId, accessToken, navigate]);
 
   // Connect local video to local stream when it changes
   useEffect(() => {
@@ -118,20 +141,63 @@ const PublicKYCPage: React.FC = () => {
     }
   }, [remoteStream]);
 
-  const loadSessionAndInitialize = async () => {
-    try {
-      const response = await sessionsApi.getPublicSession(sessionId!, accessToken!);
-      if (response.data.success) {
-        setSession(response.data.session);
-        // Don't initialize media here - will be done after consent with permissions
-        initializeWebSocket();
-        setIsLoading(false);
+  // Load session data on mount
+  useEffect(() => {
+    if (!sessionId || !accessToken) return;
+
+    const loadSession = async () => {
+      try {
+        const response = await sessionsApi.getPublicSession(sessionId, accessToken);
+        if (response.data.success) {
+          setSession(response.data.session);
+          setIsLoading(false);
+        }
+      } catch (err) {
+        console.error('Failed to load session:', err);
+        setError('Session not found or access denied');
       }
-    } catch (err: any) {
-      setError('Session not found or access denied');
-      setTimeout(() => navigate(`/join/${sessionId}`), 3000);
-    }
+    };
+
+    loadSession();
+  }, [sessionId, accessToken]);
+
+  const initializeWebSocket = () => {
+    if (wsRef.current) return;
+    
+    // Use wss:// when page is loaded over HTTPS, ws:// otherwise
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    // Connect with access token as query param
+    const wsUrl = `${protocol}//${window.location.host}/kycvideocall/ws/kyc/${sessionId}/?token=${accessToken}`;
+    
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      console.log('WebSocket connected');
+      ws.send(JSON.stringify({ type: 'join', role: 'customer', token: accessToken }));
+    };
+
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+
+      console.log('Received WebSocket message:', data);
+      handleWebRTCMessage(data, ws);
+    };
+
+    ws.onerror = (error) => console.error('WebSocket error:', error);
+    ws.onclose = () => console.log('WebSocket closed');
+
+    setWsConnection(ws);
   };
+
+  // Initialize WebSocket when session is loaded
+  useEffect(() => {
+    if (session && !wsRef.current) {
+      initializeWebSocket();
+    }
+  }, [session]);
+
+  // Initialize media after permissions are granted from consent form
 
   // Initialize media after permissions are granted from consent form
   const handlePermissionsGranted = async (camera: boolean, microphone: boolean, location: boolean) => {
@@ -152,37 +218,15 @@ const PublicKYCPage: React.FC = () => {
     }
   };
 
-  const initializeWebSocket = () => {
-    // Use wss:// when page is loaded over HTTPS, ws:// otherwise
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // Connect with access token as query param
-    const wsUrl = `${protocol}//${window.location.host}/ws/kyc/${sessionId}/?token=${accessToken}`;
-    console.log('WebSocket URL:', wsUrl);
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      console.log('WebSocket connected');
-      ws.send(JSON.stringify({ type: 'join', role: 'customer', token: accessToken }));
-    };
-
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      handleWebRTCMessage(data, ws);
-    };
-
-    ws.onerror = (error) => console.error('WebSocket error:', error);
-    ws.onclose = () => console.log('WebSocket closed');
-
-    setWsConnection(ws);
-  };
-
   const handleWebRTCMessage = async (data: { type: string; instruction?: string; payload?: unknown }, ws: WebSocket) => {
-    console.log('Public Customer: Received signaling message:', data.type);
+    
     const pc = peerConnectionRef.current;
 
+    console.log('Received WebRTC message datatype:', data.type);
+
     if (data.type === 'offer') {
-      console.log('Public Customer: Received offer, creating peer connection');
+
+      console.log(pc, localStreamRef.current, 'this current is not wwbehehhhh')
       if (!pc && localStreamRef.current) {
         const currentStream = localStreamRef.current;
         const newPc = new RTCPeerConnection({
@@ -197,7 +241,6 @@ const PublicKYCPage: React.FC = () => {
         });
 
         newPc.ontrack = (event) => {
-          console.log('Public Customer: Received remote track', event.streams[0]);
           setRemoteStream(event.streams[0]);
           if (remoteVideoRef.current) {
             remoteVideoRef.current.srcObject = event.streams[0];
@@ -206,8 +249,10 @@ const PublicKYCPage: React.FC = () => {
         };
 
         newPc.onicecandidate = (event) => {
+
+          console.log(event.candidate, 'this candidate is been called');
+
           if (event.candidate) {
-            console.log('Public Customer: Sending ICE candidate');
             wsRef.current?.send(JSON.stringify({ type: 'ice_candidate', payload: event.candidate }));
           }
         };
@@ -234,10 +279,10 @@ const PublicKYCPage: React.FC = () => {
       }
     } else if (data.type === 'ice_candidate') {
       if (pc && pc.remoteDescription) {
-        console.log('Public Customer: Adding ICE candidate');
+        console.log(data.payload, 'Public Customer: Adding ICE candidate');
         await pc.addIceCandidate(new RTCIceCandidate(data.payload as RTCIceCandidateInit));
       } else {
-        console.log('Public Customer: Queuing ICE candidate');
+        console.log(data.payload, 'Public Customer: Queuing ICE candidate');
         pendingCandidatesRef.current.push(data.payload as RTCIceCandidateInit);
       }
     } else if (data.type === 'movement_instruction') {
@@ -308,21 +353,148 @@ const PublicKYCPage: React.FC = () => {
         setCurrentPhrase(null);
         setPhraseExpiresAt(null);
       }
+    } else if (data.type === 'consent_given') {
+      // Officer captured photo - refresh session status
+      dispatch(addNotification({ 
+        type: 'success', 
+        message: 'Photo captured by bank officer', 
+        duration: 5000 
+      }));
+      // Refresh session data to get updated verification status
+      setSession((prev: any) => ({
+        ...prev,
+        consent_given: true,
+
+        // 🔥 ADD THIS
+        current_step: "PHOTO",
+      }));
+    } else if (data.type == 'photo_captured') {
+      // Officer captured photo - refresh session status
+      console.log('inside photo captured function')
+      dispatch(addNotification({ 
+        type: 'success', 
+        message: 'Photo captured by bank officer', 
+        duration: 5000 
+      }));
+      // Refresh session data to get updated verification status
+      setSession((prev: any) => ({
+        ...prev,
+        photo_captured: true,
+
+        // 🔥 ADD THIS
+        current_step: "PAN",
+      }));
+    } else if (data.type === 'id_verified') {
+      // Officer verified ID document
+      dispatch(addNotification({ 
+        type: 'success', 
+        message: 'ID Document verified by bank officer', 
+        duration: 5000 
+      }));
+      setSession((prev: any) => ({
+        ...prev,
+        id_verified: true,
+        current_step: "FACE",
+      }));
+    } else if (data.type === 'face_matched') {
+      // Officer completed face match
+      const matched = (data as any).matched;
+      dispatch(addNotification({ 
+        type: matched ? 'success' : 'warning', 
+        message: matched ? 'Face matched by bank officer' : 'Face match failed', 
+        duration: 5000 
+      }));
+      
+      setSession((prev: any) => ({
+        ...prev,
+        face_matched: matched,
+        current_step: "MOVEMENT",
+      }));
+    } else if (data.type === 'movement_verified') {
+      // Officer verified movement challenge
+
+      console.log('why is function called so many times', data.type);
+
+      dispatch(addNotification({ 
+        type: 'success', 
+        message: 'Movement verified by bank officer', 
+        duration: 5000 
+      }));
+      
+      setSession((prev: any) => ({
+        ...prev,
+        movement_verified: true,
+        current_step: "PHRASE",
+      }));
+    } else if (data.type === 'verification_complete') {
+      // Officer completed all verifications
+      dispatch(addNotification({ 
+        type: 'success', 
+        message: 'All verifications complete! KYC approved.', 
+        duration: 5000 
+      }));
+      
+      setSession((prev: any) => ({
+        ...prev,
+        phrase_verified: true,
+        current_step: "COMPLETED",
+      }));
+    }
+    else if (data.type === 'SESSION_STEP_UPDATED') {
+      
+      const step = (data as any).session?.current_step;
+
+      console.log(step, 'this is the step received from backend via websocket');      
+
+      setSession((prev: any) => ({
+        ...prev,
+        current_step: step,
+      }));
     }
   };
 
   const handleQualityUpdate = (quality: { brightness: number; blurScore: number }) => {
     const now = Date.now();
-    // Throttle updates to every 500ms
+
     if (now - lastQualityUpdateRef.current < 500) return;
     lastQualityUpdateRef.current = now;
 
+    const { brightness, blurScore } = quality;
+    const brightnessPercent = Math.round((brightness / 255) * 100);
+
+    const normalizeBlur = (score: number) => {
+      if (score <= 0) return 0;
+      
+      if (score < 500) {
+        return (score / 500) * 30;
+      } else if (score < 600) {
+        return 30 + ((score - 500) / 100) * 40;
+      } else if (score < 700) {
+        return 70 + ((score - 600) / 100) * 5;
+      } else if (score < 800) {
+        return 75 + ((score - 700) / 100) * 20;
+      } else {
+        return Math.min(100, 95 + ((score - 800) / 200) * 5);
+      }
+    };
+
+    let blurPercent = Math.round(normalizeBlur(blurScore));
+
+    const isTooDark = brightness < 60;
+    const isTooBright = brightness > 235;
+    const isBlurry = blurPercent < 40;
+
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'image_quality_update',
-        brightness: Math.round((quality.brightness / 255) * 100), // convert to %
-        blur_score: Math.round(Math.min(100, (quality.blurScore / 150) * 100)) // convert blur to % (150 is good threshold)
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: "image_quality_update",
+          brightness: brightnessPercent,
+          blur_score: blurPercent,
+          is_too_dark: isTooDark,
+          is_too_bright: isTooBright,
+          is_blurry: isBlurry,
+        })
+      );
     }
   };
 
@@ -348,8 +520,21 @@ const PublicKYCPage: React.FC = () => {
     }
   };
 
+   const changeMobileNumber = async (newPhone: string) => {
+     if (!sessionId || !accessToken) return;
+
+     try {
+       await authApi.changeMobileNumber(newPhone, accessToken);
+    } catch (error) {
+      console.error('Failed to change mobile number:', error);
+    } finally {
+      // runs always (success or failure)
+      console.log('Change mobile number request completed');
+    }
+  };
+
   const handleConsentSubmit = async () => {
-    if (sessionId && consentGiven && accessToken) {
+    if (sessionId && accessToken) {
       try {
         const consentText = [
           'I agree to participate in this Video KYC verification process.',
@@ -374,13 +559,23 @@ const PublicKYCPage: React.FC = () => {
         let ipAddress: string | undefined;
         try {
           ipAddress = await getIPAddress() || undefined;
-          console.log('Customer IP Address:', ipAddress);
         } catch (ipError) {
           console.warn('Failed to get IP address:', ipError);
         }
 
         await sessionsApi.publicConsent(sessionId, accessToken, true, consentText, latitude, longitude, ipAddress);
-        // Move to next step after consent
+      
+        // Fetch fresh session data from backend to get actual consent value
+        const response = await sessionsApi.getPublicSession(sessionId, accessToken);
+        if (response.data.success) {
+          const updatedSession = response.data.session;
+          setSession(updatedSession);
+          // Use actual value from backend
+          setConsentGiven(updatedSession.consent_given || false);
+          
+        }
+        
+        // Move to next step after consent is confirmed by backend
         setActiveStep(1);
       } catch (err: any) {
         setError('Failed to record consent. Please try again.');
@@ -471,6 +666,7 @@ const PublicKYCPage: React.FC = () => {
       // Handle ICE candidates
       pc.onicecandidate = (event) => {
         if (event.candidate) {
+          console.log(event.candidate, 'Public Customer: Sending ICE candidate');
           wsRef.current?.send(JSON.stringify({ type: 'ice_candidate', payload: event.candidate }));
         }
       };
@@ -579,9 +775,30 @@ const PublicKYCPage: React.FC = () => {
     <Box sx={{ height: '110vh', bgcolor: 'grey.100', p: 2 }}>
       <Card sx={{ mb: 2, height: 130 }}>
         <CardContent>
-          <Typography sx={{ mb: 2, height: 20 }}>
-            Video KYC Verification
-          </Typography>
+
+          {/* Header row */}
+          <Box
+            sx={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              mb: 2
+            }}
+          >
+            <Typography sx={{ height: 20 }}>
+              Video KYC Verification
+            </Typography>
+
+            {/* <Button
+              onClick={() => setOpenMobileDialog(true)}
+              size="small"
+              variant="outlined"
+            >
+              Change Mobile
+            </Button> */}
+          </Box>
+
+          {/* Stepper */}
           <Stepper activeStep={activeStep} alternativeLabel>
             {steps.map((label) => (
               <Step key={label}>
@@ -589,8 +806,41 @@ const PublicKYCPage: React.FC = () => {
               </Step>
             ))}
           </Stepper>
+
         </CardContent>
       </Card>
+
+      <Dialog open={openMobileDialog} onClose={() => setOpenMobileDialog(false)}>
+        <DialogTitle>Change Mobile Number</DialogTitle>
+
+        <DialogContent>
+          <TextField
+            autoFocus
+            margin="dense"
+            label="Mobile Number"
+            type="tel"
+            fullWidth
+            value={mobileNumber}
+            onChange={(e) => setMobileNumber(e.target.value)}
+          />
+        </DialogContent>
+
+        <DialogActions>
+          <Button onClick={() => setOpenMobileDialog(false)}>
+            Cancel
+          </Button>
+
+          <Button
+            variant="contained"
+            onClick={() => {
+              changeMobileNumber(mobileNumber);
+              setOpenMobileDialog(false);
+            }}
+          >
+            Submit
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Grid container  sx={{ minHeight: '110vh' }}>
         <Grid item xs={12} md={9}>
@@ -642,9 +892,9 @@ const PublicKYCPage: React.FC = () => {
           />
         </Grid>
         <Grid item xs={12} md={3} >
-          <Card sx={{ minHeight: '110vh' }}>
-            <CardContent>
-              {activeStep === 0 && (
+          <Card sx={{ height: '110vh' }}>
+            <CardContent sx={{ height: '100%', overflowY: 'auto' }}>
+              {(
                 <ConsentForm
                   consentGiven={consentGiven}
                   onConsentChange={setConsentGiven}
@@ -652,8 +902,9 @@ const PublicKYCPage: React.FC = () => {
                   onPermissionsGranted={handlePermissionsGranted}
                 />
               )}
+
               {activeStep === 1 && (
-                <Box sx={{ textAlign: 'center' }}>
+                <Box sx={{ textAlign: 'center', mt: 2 }}>
                   {isCallActive ? (
                     <>
                       <Typography variant="h6" sx={{ mb: 2 }}>
@@ -665,6 +916,33 @@ const PublicKYCPage: React.FC = () => {
                       <Alert severity="success">
                         Connected to bank officer. Please proceed with the verification process.
                       </Alert>
+                      
+                      {/* Real-time verification status from officer */}
+                      <Box sx={{ mt: 3, textAlign: 'left' }}>
+                        <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                          Verification Status
+                        </Typography>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          <Typography variant="body2" color={session?.consent_given ? 'success.main' : 'text.secondary'}>
+                            {session?.consent_given ? '✓' : '○'} Customer Consent
+                          </Typography>
+                          <Typography variant="body2" color={session?.photo_captured ? 'success.main' : 'text.secondary'}>
+                            {session?.photo_captured ? '✓' : '○'} Photo Capture
+                          </Typography>
+                          <Typography variant="body2" color={session?.id_verified ? 'success.main' : 'text.secondary'}>
+                            {session?.id_verified ? '✓' : '○'} ID Document Verified
+                          </Typography>
+                          <Typography variant="body2" color={session?.face_matched ? 'success.main' : 'text.secondary'}>
+                            {session?.face_matched ? '✓' : '○'} Face Match
+                          </Typography>
+                          <Typography variant="body2" color={session?.movement_verified ? 'success.main' : 'text.secondary'}>
+                            {session?.movement_verified ? '✓' : '○'} Movement Check
+                          </Typography>
+                          <Typography variant="body2" color={session?.phrase_verified ? 'success.main' : 'text.secondary'}>
+                            {session?.phrase_verified ? '✓' : '○'} Phrase Verification
+                          </Typography>
+                        </Box>
+                      </Box>
                     </>
                   ) : (
                     <>

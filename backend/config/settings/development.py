@@ -65,15 +65,18 @@ REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {
 }
 
 # Email backend for development
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+EMAIL_BACKEND = 'django.core.mail.backends.dummy.EmailBackend'
 DEFAULT_FROM_EMAIL = 'noreply@videokyc.local'
 
 # Frontend URL for email links
 FRONTEND_URL = 'http://localhost:3000'
 
 # Redis Configuration for local development - override any .env values
-REDIS_HOST = 'localhost'
-REDIS_PORT = '6379'
+# REDIS_HOST = 'localhost'
+# REDIS_PORT = '6379'
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
+REDIS_PORT = os.getenv("REDIS_PORT", "6379")
+
 REDIS_URL = f'redis://{REDIS_HOST}:{REDIS_PORT}'
 
 # Explicitly override environment variables for local development
@@ -89,18 +92,19 @@ if match:
 
 CHANNEL_LAYERS = {
     'default': {
-        'BACKEND': 'channels_redis.core.RedisChannelLayer',
-        'CONFIG': {
-            'hosts': [(REDIS_HOST, REDIS_PORT)],
-            'capacity': 1500,
-            'expiry': 10,
-        },
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+        # 'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        # 'CONFIG': {
+        #     'hosts': [(REDIS_HOST, REDIS_PORT)],
+        #     'capacity': 1500,
+        #     'expiry': 10,
+        # },
     },
 }
 
 # Celery Configuration - override for localhost
-CELERY_BROKER_URL = f'{REDIS_URL}/0'
-CELERY_RESULT_BACKEND = f'{REDIS_URL}/0'
+# CELERY_BROKER_URL = f'{REDIS_URL}/0'
+# CELERY_RESULT_BACKEND = f'{REDIS_URL}/0'
 
 # Use SQLite for development (easier setup)
 DATABASES = {

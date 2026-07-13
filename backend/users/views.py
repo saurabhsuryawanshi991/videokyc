@@ -20,6 +20,7 @@ from .serializers import (
 )
 from .permissions import IsAdmin, IsBankUser
 from audit.utils import log_audit
+from sessions.models import SessionOTP
 
 User = get_user_model()
 
@@ -155,6 +156,55 @@ class PasswordChangeView(views.APIView):
             'message': 'Password changed successfully'
         })
 
+class ChangeMobileNumberView(views.APIView):
+    """Change mobile number endpoint (supports JWT auth or session token)"""
+    
+    permission_classes = [AllowAny]  # Will manually handle auth
+
+    def post(self, request):
+        # Support both JWT authenticated users and session token (public flow)
+        user = request.user if request.user.is_authenticated else None
+        
+        # If not authenticated via JWT, check for session token
+        if not user:
+            access_token = request.headers.get('X-Session-Token') or request.data.get('access_token')
+            if not access_token:
+                return Response({
+                    'success': False,
+                    'message': 'Authentication required'
+                }, status=status.HTTP_401_UNAUTHORIZED)
+            
+            session = SessionOTP.verify_access_token(access_token)
+            if not session:
+                return Response({
+                    'success': False,
+                    'message': 'Invalid or expired session token'
+                }, status=status.HTTP_401_UNAUTHORIZED)
+            
+            user = session.customer
+        
+        new_phone = request.data.get('new_phone')
+        if not new_phone:
+            return Response({
+                'success': False,
+                'message': 'New phone number is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        old_phone = user.phone
+        user.phone = new_phone
+        user.save()
+        
+        log_audit(
+            request=request,
+            action='MOBILE_NUMBER_CHANGED',
+            user=user,
+            metadata={'old_phone': old_phone, 'new_phone': new_phone}
+        )
+        
+        return Response({
+            'success': True,
+            'message': 'Mobile number changed successfully'
+        })
 
 class UserLogoutView(views.APIView):
     """Logout and blacklist refresh token"""

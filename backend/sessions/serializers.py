@@ -38,6 +38,8 @@ class AdminSessionCreateSerializer(serializers.Serializer):
     customer_first_name = serializers.CharField(required=False, allow_blank=True)
     customer_last_name = serializers.CharField(required=False, allow_blank=True)
     scheduled_at = serializers.DateTimeField(required=False, allow_null=True)
+    application_id = serializers.CharField(required=False, allow_blank=True)
+    imported_from_crm = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
         # Check if customer exists by email
@@ -61,6 +63,8 @@ class AdminSessionCreateSerializer(serializers.Serializer):
         customer = validated_data.get('customer')
         customer_created = False
         temp_password = None
+        application_id = validated_data.get('application_id')
+        imported_from_crm = validated_data.get('imported_from_crm', False)
 
         # Create customer if doesn't exist
         if customer is None:
@@ -78,9 +82,18 @@ class AdminSessionCreateSerializer(serializers.Serializer):
                 first_name=validated_data['customer_first_name'],
                 last_name=validated_data['customer_last_name'],
                 role=UserRole.CUSTOMER,
-                is_active=True
+                is_active=True,
+                application_id=application_id or None,
+                imported_from_crm=imported_from_crm or bool(application_id)
             )
             customer_created = True
+        else:
+            # Update existing customer with application_id if provided
+            if application_id:
+                customer.application_id = application_id
+            if imported_from_crm or application_id:
+                customer.imported_from_crm = True
+            customer.save(update_fields=['application_id', 'imported_from_crm'])
 
         # Create session
         session = Session.objects.create(
@@ -134,7 +147,7 @@ class SessionDetailSerializer(serializers.ModelSerializer):
             'phrase_verified', 'movement_verified', 'id_verified', 'face_matched', 'face_match_score', 'photo_captured', 'recording_captured',
             'decision', 'decision_by', 'decision_at', 'decision_reason',
             'video_quality', 'connection_stable', 'attempt_number',
-            'notes', 'metadata', 'created_at', 'updated_at'
+            'notes', 'metadata', 'created_at', 'updated_at', 'current_step', 'pan_captured', 'face_match_score'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 

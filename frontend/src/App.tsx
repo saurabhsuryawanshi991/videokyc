@@ -49,6 +49,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles 
 const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated } = useAppSelector((state) => state.auth);
 
+  console.log(isAuthenticated, 'the authentication status in the public route');
+  
   if (isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }

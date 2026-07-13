@@ -18,6 +18,7 @@ class PANExtractionMatchService:
         self.pan_extraction_url = getattr(settings, 'PAN_EXTRACTION_API_URL', None)
         self.face_match_url = getattr(settings, 'FACE_MATCH_API_URL', None)
 
+
     def get_image_as_base64(self, file_path: str) -> Optional[str]:
         """
         Convert image file to base64 string.
@@ -71,6 +72,56 @@ class PANExtractionMatchService:
             }
 
             logger.info(f"Calling PAN extraction API: {self.pan_extraction_url}")
+
+            response = requests.post(
+                self.pan_extraction_url,
+                json=payload,
+                headers=headers,
+                timeout=60
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                logger.info("PAN extraction successful")
+                return data
+            else:
+                logger.error(f"PAN extraction API request failed with status {response.status_code}: {response.text}")
+                return None
+
+        except requests.RequestException as e:
+            logger.error(f"Request exception during PAN extraction: {str(e)}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error during PAN extraction: {str(e)}")
+            return None
+
+    def extract_pan_data_base64(self, pan_base64: str) -> Optional[Dict[str, Any]]:
+        """
+        Extract PAN card data using base64 encoded image.
+        
+        Args:
+            pan_base64: Base64 encoded PAN card image
+            
+        Returns:
+            Response data from API including PAN_NUMBER, NAME, PHOTO, etc.
+        """
+        if not self.pan_extraction_url:
+            logger.error("PAN extraction API URL not configured")
+            return None
+
+        try:
+            payload = {
+                "data": pan_base64,
+                "photo_required": True,
+                "sign_required": False
+            }
+
+            headers = {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            }
+
+            logger.info(f"Calling PAN extraction API with base64")
 
             response = requests.post(
                 self.pan_extraction_url,
@@ -198,6 +249,150 @@ class PANExtractionMatchService:
             'match_result': match_result,
             'match_percentage': match_result.get('Match_Percentage', 0)
         }
+
+    def extract_and_match_base64(
+        self,
+        pan_base64: str,
+        selfie_base64: str
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Extract PAN data and perform face matching using base64 encoded images.
+        
+        Args:
+            pan_base64: Base64 encoded PAN card image
+            selfie_base64: Base64 encoded selfie image
+            
+        Returns:
+            Combined response data including PAN info and match score
+        """
+
+        if not self.pan_extraction_url or not self.face_match_url:
+            logger.error("PAN extraction or face match API URL not configured")
+            return None
+        
+        try:
+            # Step 1: Extract PAN data using base64
+            payload = {
+                "data": pan_base64,
+                "photo_required": True,
+                "sign_required": False
+            }
+            
+            headers = {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            }
+            
+            logger.info(f"Calling PAN extraction API with base64 input")
+            
+            response = requests.post(
+                self.pan_extraction_url,
+                json=payload,
+                headers=headers,
+                timeout=60
+            )
+            
+            if response.status_code != 200:
+                logger.error(f"PAN extraction API failed: {response.status_code}")
+                return None
+            
+            pan_data = response.json()
+            
+            # Get the photo from PAN extraction response
+            pan_photo = pan_data.get('PHOTO')
+            
+            if not pan_photo:
+                logger.error("No photo found in PAN extraction response")
+                return None
+            
+            # Step 2: Match faces using base64 selfies
+            match_payload = {
+                "id1_base64": pan_photo,
+                "id2_base64": selfie_base64
+            }
+
+            logger.info(f"Calling PAN face match API with base64 input")
+            
+            match_response = requests.post(
+                self.face_match_url,
+                json=match_payload,
+                headers=headers,
+                timeout=60
+            )
+            
+            if match_response.status_code != 200:
+                logger.error(f"Face match API failed: {match_response.status_code}")
+                return None
+            
+            match_result = match_response.json()
+            
+            # Return combined result
+            return {
+                'pan_data': pan_data,
+                'match_result': match_result,
+                'match_percentage': match_result.get('Match_Percentage', 0)
+            }
+            
+        except requests.RequestException as e:
+            logger.error(f"Request exception during PAN extraction and match: {str(e)}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error during PAN extraction and match: {str(e)}")
+            return None
+
+    def match_faces_base64(
+        self,
+        pan_photo_base64: str,
+        selfie_base64: str
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Compare faces between PAN card photo and selfie using base64.
+        
+        Args:
+            pan_photo_base64: Base64 encoded photo from PAN card
+            selfie_base64: Base64 encoded selfie image
+            
+        Returns:
+            Response data from API with Match_Percentage
+        """
+        if not self.face_match_url:
+            logger.error("Face match API URL not configured")
+            return None
+        
+        try:
+            payload = {
+                "id1_base64": pan_photo_base64,
+                "id2_base64": selfie_base64
+            }
+            
+            headers = {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            }
+            
+            logger.info(f"Calling PAN face match API with base64")
+            
+            response = requests.post(
+                self.face_match_url,
+                json=payload,
+                headers=headers,
+                timeout=60
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                logger.info("PAN face match successful")
+                return data
+            else:
+                logger.error(f"Face match API request failed with status {response.status_code}: {response.text}")
+                return None
+                
+        except requests.RequestException as e:
+            logger.error(f"Request exception during face match: {str(e)}")
+            return None
+        except Exception as e:
+            logger.error(f"Unexpected error during face match: {str(e)}")
+            return None
 
 
 # Singleton instance

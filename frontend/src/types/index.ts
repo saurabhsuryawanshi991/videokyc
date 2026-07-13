@@ -1,3 +1,5 @@
+import { KYCStep } from "@/store/sessionWorkflow";
+
 // User Types
 export interface User {
   id: string;
@@ -49,6 +51,7 @@ export interface Session {
   face_matched: boolean;
   face_match_score?: number;
   photo_captured: boolean;
+  pan_captured: boolean;
   recording_captured: boolean;
   consent_given: boolean;
   consent_timestamp?: string;
@@ -59,6 +62,7 @@ export interface Session {
   rejection_reason?: string;
   created_at: string;
   updated_at: string;
+  current_step: KYCStep;
 }
 
 // Session Action Log Types

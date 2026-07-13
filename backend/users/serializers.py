@@ -54,9 +54,10 @@ class UserSerializer(serializers.ModelSerializer):
             'id', 'email', 'phone', 'first_name', 'last_name', 'full_name',
             'date_of_birth', 'role', 'employee_id', 'branch_code', 'department',
             'pan_number', 'aadhaar_last_four', 'address', 'city', 'state', 'pincode',
+            'application_id', 'imported_from_crm', 'dms_selfie_id', 'dms_pan_id', 'dms_recording_id',
             'is_active', 'is_verified', 'is_kyc_complete', 'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at', 'is_verified', 'is_kyc_complete']
+        read_only_fields = ['id', 'created_at', 'updated_at', 'is_verified', 'is_kyc_complete', 'dms_selfie_id', 'dms_pan_id', 'dms_recording_id']
 
 
 class UserCreateSerializer(serializers.ModelSerializer):

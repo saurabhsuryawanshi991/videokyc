@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from './useAppDispatch';
 import { login, logout, register, fetchProfile, clearError } from '../store/slices/authSlice';
+import { bulkImportDLP } from '../store/slices/sessionsSlice';
 import { addNotification } from '../store/slices/uiSlice';
 
 export const useAuth = () => {
@@ -11,33 +12,39 @@ export const useAuth = () => {
     (state) => state.auth
   );
 
-  const handleLogin = useCallback(
-    async (email: string, password: string) => {
-      try {
-        const result = await dispatch(login({ email, password })).unwrap();
-        if (result) {
-          await dispatch(fetchProfile());
-          dispatch(
-            addNotification({
-              type: 'success',
-              message: 'Login successful',
-              duration: 3000,
-            })
-          );
-          navigate('/dashboard');
-        }
-      } catch (err) {
-        dispatch(
-          addNotification({
-            type: 'error',
-            message: err as string || 'Login failed',
-            duration: 5000,
-          })
-        );
-      }
-    },
-    [dispatch, navigate]
-  );
+   const handleLogin = useCallback(
+     async (email: string, password: string) => {
+       try {
+         const result = await dispatch(login({ email, password })).unwrap();
+         if (result) {
+           await dispatch(fetchProfile());
+           dispatch(
+            bulkImportDLP({
+              email,
+                assignto_ids: undefined
+              })
+            );
+           dispatch(
+             addNotification({
+               type: 'success',
+               message: 'Login successful',
+               duration: 3000,
+             })
+           );
+           navigate('/dashboard');
+         }
+       } catch (err) {
+         dispatch(
+           addNotification({
+             type: 'error',
+             message: err as string || 'Login failed',
+             duration: 5000,
+           })
+         );
+       }
+     },
+     [dispatch, navigate]
+   );
 
   const handleRegister = useCallback(
     async (data: {

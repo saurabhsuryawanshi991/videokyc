@@ -24,6 +24,8 @@ from .dms_service import get_dms_service
 from sessions.models import Session, SessionStatus, SessionOTP, SessionActionLog
 from users.permissions import CanConductKYC, IsOwnerOrBankUser
 from audit.utils import log_audit
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 
 logger = logging.getLogger('videokyc')
 
@@ -95,7 +97,22 @@ class MovementVerifyView(views.APIView):
         # Require at least 3 successful movements
         if completed_movements >= 3:
             session.movement_verified = True
+            session.current_step = "PHRASE"
             session.save()
+
+        channel_layer = get_channel_layer()
+                
+        async_to_sync(channel_layer.group_send)(
+            f"kyc_{session.id}",
+            {
+                "type": "SESSION_STEP_UPDATED",
+                "current_step": "PHRASE",
+                "session": {
+                    "MOVEMENT": True,
+                    "current_step": "PHRASE"
+                }
+            }
+        )  
         
         log_audit(
             request=request,
@@ -326,7 +343,6 @@ class IDVerifyView(views.APIView):
 
 
 class PublicIDUploadView(views.APIView):
-    print('the method has been called surely')
     """Upload ID document using access token (Public - no auth required)"""
     permission_classes = [AllowAny]
     parser_classes = [MultiPartParser, FormParser]
@@ -507,65 +523,175 @@ class SessionIDDocumentsView(views.APIView):
     
     def get(self, request, session_id):
         # Get session
-        session = get_object_or_404(Session, id=session_id)
-        
-        # Get all ID verifications for this session
-        id_verifications = IDVerification.objects.filter(session=session).order_by('-created_at')
+
+        session = get_object_or_404(Session.objects.select_related('customer'), id=session_id)
+        customer = session.customer
         
         # Build response with document URLs
         documents = []
-        for verification in id_verifications:
-            # Get relative path for URL
-            doc_path = str(verification.document_image_path) if verification.document_image_path else None
-            if doc_path and os.path.exists(doc_path):
-                # Convert absolute path to URL path
-                media_root = str(settings.MEDIA_ROOT)
-                if doc_path.startswith(media_root):
-                    doc_url = '/media/' + doc_path[len(media_root):].replace('\\', '/').lstrip('/')
-                else:
-                    doc_url = '/media/id_documents/' + str(session.id) + '/' + os.path.basename(doc_path)
+        
+        # Check if customer has DMS PAN document (dms_pan_id from User model)
+        if customer.dms_pan_id:
+            try:
+                from utils.dms_service import DMSService
+                dms_content, content_type = DMSService.download_document(customer.dms_pan_id)
+                
+                # Convert to base64 for display
+                import base64
+                base64_content = base64.b64encode(dms_content).decode('utf-8')
+                data_url = f"data:{content_type};base64,{base64_content}"
                 
                 documents.append({
-                    'id': str(verification.id),
-                    'id_type': verification.id_type,
-                    'id_type_display': verification.get_id_type_display(),
-                    'extracted_name': verification.extracted_name,
-                    'extracted_id_number': verification.extracted_id_number,
-                    'is_verified': verification.is_verified,
-                    'document_url': doc_url,
-                    'created_at': verification.created_at.isoformat()
-                })
-        
-        # Also get PAN card photos from SessionPhoto (captured by bank officer)
-        from verification.models import SessionPhoto, PhotoType
-        session_photos = SessionPhoto.objects.filter(
-            session=session,
-            photo_type__in=[PhotoType.PANCARD, PhotoType.ADHAARCARD]
-        ).order_by('-created_at')
-        
-        for photo in session_photos:
-            doc_path = str(photo.file_path) if photo.file_path else None
-            if doc_path and os.path.exists(doc_path):
-                # Convert absolute path to URL path
-                media_root = str(settings.MEDIA_ROOT)
-                if doc_path.startswith(media_root):
-                    doc_url = '/media/' + doc_path[len(media_root):].replace('\\', '/').lstrip('/')
-                else:
-                    doc_url = '/media/' + os.path.basename(doc_path)
-                
-                # Determine ID type from photo type
-                id_type = 'PAN' if photo.photo_type == PhotoType.PANCARD else 'AADHAAR'
-                
-                documents.append({
-                    'id': str(photo.id),
-                    'id_type': id_type,
-                    'id_type_display': photo.get_photo_type_display(),
+                    'id': str(customer.dms_pan_id),
+                    'id_type': 'PAN',
+                    'id_type_display': 'PAN Card',
                     'extracted_name': None,
                     'extracted_id_number': None,
-                    'is_verified': False,  # SessionPhoto photos need verification
-                    'document_url': doc_url,
-                    'created_at': photo.created_at.isoformat()
+                    'is_verified': False,
+                    'document_url': data_url,
+                    'dms_id': customer.dms_pan_id,
+                    'dms_source': True,
+                    'created_at': None
                 })
+            except Exception as e:
+                logger.error(f"Failed to download DMS PAN: {str(e)}")
+        
+        # Check if customer has DMS selfie document
+        if customer.dms_selfie_id:
+            try:
+                from utils.dms_service import DMSService
+                dms_content, content_type = DMSService.download_document(customer.dms_selfie_id)
+
+                import base64
+                base64_content = base64.b64encode(dms_content).decode('utf-8')
+                data_url = f"data:{content_type};base64,{base64_content}"
+
+                documents.append({
+                    'id': str(customer.dms_selfie_id),
+                    'id_type': 'SELFIE',
+                    'id_type_display': 'Selfie Photo',
+                    'extracted_name': None,
+                    'extracted_id_number': None,
+                    'is_verified': False,
+                    'document_url': data_url,
+                    'dms_id': customer.dms_selfie_id,
+                    'dms_source': True,
+                    'created_at': None
+                })
+            except Exception as e:
+                logger.error(f"Failed to download DMS Selfie: {str(e)}")
+
+        # Check if customer has DMS recording document
+        if customer.dms_recording_id:
+            try:
+                from utils.dms_service import DMSService
+                dms_content, content_type = DMSService.download_document(customer.dms_recording_id)
+
+                import base64
+                base64_content = base64.b64encode(dms_content).decode('utf-8')
+                data_url = f"data:{content_type};base64,{base64_content}"
+
+                documents.append({
+                    'id': str(customer.dms_recording_id),
+                    'id_type': 'RECORDING',
+                    'id_type_display': 'Video Recording',
+                    'extracted_name': None,
+                    'extracted_id_number': None,
+                    'is_verified': False,
+                    'document_url': data_url,
+                    'dms_id': customer.dms_recording_id,
+                    'dms_source': True,
+                    'created_at': None
+                })
+            except Exception as e:
+                logger.error(f"Failed to download DMS recording: {str(e)}")
+
+        # Get all ID verifications for this session
+        # id_verifications = IDVerification.objects.filter(session=session).order_by('-created_at')
+
+        # for verification in id_verifications:
+        #     doc_path = str(verification.document_image_path) if verification.document_image_path else None
+        #     if doc_path and os.path.exists(doc_path):
+        #         # Convert absolute path to URL path
+        #         media_root = str(settings.MEDIA_ROOT)
+        #         if doc_path.startswith(media_root):
+        #             doc_url = '/media/' + doc_path[len(media_root):].replace('\\', '/').lstrip('/')
+        #         else:
+        #             doc_url = '/media/id_documents/' + str(session.id) + '/' + os.path.basename(doc_path)
+                
+        #         documents.append({
+        #             'id': str(verification.id),
+        #             'id_type': verification.id_type,
+        #             'id_type_display': verification.get_id_type_display(),
+        #             'extracted_name': verification.extracted_name,
+        #             'extracted_id_number': verification.extracted_id_number,
+        #             'is_verified': verification.is_verified,
+        #             'document_url': doc_url,
+        #             'dms_source': False,
+        #             'created_at': verification.created_at.isoformat()
+        #         })
+        
+        # # Also get PAN card photos from SessionPhoto (captured by bank officer)
+        # from verification.models import SessionPhoto, PhotoType
+        # session_photos = SessionPhoto.objects.filter(
+        #     session=session,
+        #     photo_type__in=[PhotoType.PANCARD, PhotoType.ADHAARCARD]
+        # ).order_by('-created_at')[:1]
+        
+        # for photo in session_photos:
+        #     doc_path = str(photo.file_path) if photo.file_path else None
+            
+        #     # Check if it's a DMS path
+        #     if doc_path and doc_path.startswith('dms://'):
+        #         dms_id = doc_path.replace('dms://', '')
+        #         try:
+        #             from utils.dms_service import DMSService
+        #             dms_content, content_type = DMSService.download_document(dms_id)
+                    
+        #             import base64
+        #             base64_content = base64.b64encode(dms_content).decode('utf-8')
+        #             data_url = f"data:{content_type};base64,{base64_content}"
+                    
+        #             id_type = 'PAN' if photo.photo_type == PhotoType.PANCARD else 'AADHAAR'
+                    
+        #             documents.append({
+        #                 'id': str(photo.id),
+        #                 'id_type': id_type,
+        #                 'id_type_display': photo.get_photo_type_display(),
+        #                 'extracted_name': None,
+        #                 'extracted_id_number': None,
+        #                 'is_verified': False,
+        #                 'document_url': data_url,
+        #                 'dms_id': dms_id,
+        #                 'dms_source': True,
+        #                 'created_at': photo.created_at.isoformat()
+        #             })
+        #             continue
+        #         except Exception as e:
+        #             logger.error(f"Failed to download DMS photo: {str(e)}")
+            
+        #     if doc_path and os.path.exists(doc_path):
+        #         # Convert absolute path to URL path
+        #         media_root = str(settings.MEDIA_ROOT)
+        #         if doc_path.startswith(media_root):
+        #             doc_url = '/media/' + doc_path[len(media_root):].replace('\\', '/').lstrip('/')
+        #         else:
+        #             doc_url = '/media/' + os.path.basename(doc_path)
+                
+        #         # Determine ID type from photo type
+        #         id_type = 'PAN' if photo.photo_type == PhotoType.PANCARD else 'AADHAAR'
+                
+        #         documents.append({
+        #             'id': str(photo.id),
+        #             'id_type': id_type,
+        #             'id_type_display': photo.get_photo_type_display(),
+        #             'extracted_name': None,
+        #             'extracted_id_number': None,
+        #             'is_verified': False,
+        #             'document_url': doc_url,
+        #             'dms_source': False,
+        #             'created_at': photo.created_at.isoformat()
+        #         })
         
         return Response({
             'success': True,
@@ -601,35 +727,74 @@ class PANCaptureView(views.APIView):
             id=session_id
         )
         
-        # Save photo to id_documents folder with bankusercap naming
-        upload_dir = os.path.join(settings.MEDIA_ROOT, 'id_documents', str(session.id))
-        os.makedirs(upload_dir, exist_ok=True)
+        customer = session.customer
+        use_dms = customer.imported_from_crm and customer.application_id
+        dms_id = None
+        file_hash = None
         
-        file_ext = os.path.splitext(photo.name)[1] or '.jpg'
-        file_name = f"pancard_bankusercap_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
-        file_path = os.path.join(upload_dir, file_name)
+        if use_dms:
+            # Upload to DMS instead of local storage
+            try:
+                from utils.dms_service import DMSService
+                
+                # Read photo content
+                photo_content = photo.read()
+                
+                # Generate file name
+                file_ext = os.path.splitext(photo.name)[1] or '.jpg'
+                file_name = f"pancard_{customer.application_id}_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
+                
+                # Upload to DMS
+                dms_result = DMSService.upload_pan_card(photo_content, file_name, customer.application_id)
+                dms_id = dms_result.get('dms_id')
+                
+                # Save DMS ID to customer
+                customer.dms_pan_id = dms_id
+                customer.save(update_fields=['dms_pan_id'])
+                
+                # Calculate hash for audit
+                file_hash = hashlib.sha256(photo_content).hexdigest()
+                file_size = len(photo_content)
+                file_path = f"dms://{dms_id}"
+                
+                logger.info(f"PAN card uploaded to DMS: DMS ID: {dms_id} for customer {customer.email}")
+                
+            except Exception as dms_error:
+                logger.error(f"DMS PAN upload failed, falling back to local storage: {str(dms_error)}")
+                use_dms = False
+                dms_id = None
         
-        # Save file
-        with open(file_path, 'wb+') as destination:
-            for chunk in photo.chunks():
-                destination.write(chunk)
-        
-        # Calculate hash
-        with open(file_path, 'rb') as f:
-            file_hash = hashlib.sha256(f.read()).hexdigest()
-        
-        # Get file size
-        file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+        if not use_dms:
+            # Local storage fallback
+            # Save photo to id_documents folder with bankusercap naming
+            upload_dir = os.path.join(settings.MEDIA_ROOT, 'id_documents', str(session.id))
+            os.makedirs(upload_dir, exist_ok=True)
+            
+            file_ext = os.path.splitext(photo.name)[1] or '.jpg'
+            file_name = f"pancard_bankusercap_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
+            file_path = os.path.join(upload_dir, file_name)
+            
+            # Save file
+            with open(file_path, 'wb+') as destination:
+                for chunk in photo.chunks():
+                    destination.write(chunk)
+            
+            # Calculate hash
+            with open(file_path, 'rb') as f:
+                file_hash = hashlib.sha256(f.read()).hexdigest()
+            
+            # Get file size
+            file_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
         
         # Create SessionPhoto entry for PAN capture
         session_photo = SessionPhoto.objects.create(
             session=session,
-            customer=session.customer,
+            customer=customer,
             photo_type=PhotoType.PANCARD,
             file_path=file_path,
             file_size=file_size,
             file_hash_sha256=file_hash,
-            file_format=file_ext.lstrip('.')
+            file_format=file_ext.lstrip('.') if 'file_ext' in dir() else 'jpg'
         )
         
         log_audit(
@@ -639,7 +804,9 @@ class PANCaptureView(views.APIView):
             session=session,
             metadata={
                 'photo_id': str(session_photo.id),
-                'file_hash': file_hash
+                'file_hash': file_hash,
+                'dms_id': dms_id,
+                'dms_source': use_dms
             }
         )
         
@@ -648,27 +815,85 @@ class PANCaptureView(views.APIView):
             SessionActionLog.objects.create(
                 session=session,
                 action='PAN_CAPTURED',
-                description=f'PAN card captured by bank officer - {file_size} bytes',
+                description=f'PAN card captured by bank officer - {file_size} bytes' + (' (DMS)' if use_dms else ''),
                 metadata={
                     'photo_id': str(session_photo.id),
                     'file_hash': file_hash,
-                    'file_size': file_size
+                    'file_size': file_size,
+                    'dms_id': dms_id,
+                    'dms_source': use_dms
                 }
             )
         except Exception as e:
             logger.error(f"Failed to create action log: {str(e)}")
         
         # Get URL for the photo
-        media_root = settings.MEDIA_ROOT
-        photo_url = '/media/id_documents/' + str(session.id) + '/' + file_name
+        if use_dms and dms_id:
+            photo_url = f"dms://{dms_id}"
+        else:
+            media_root = settings.MEDIA_ROOT
+            photo_url = '/media/id_documents/' + str(session.id) + '/' + file_name
         
+        session.pan_captured = True
+
+        session.current_step = "FACE"
+
+        session.save(update_fields=['pan_captured', 'current_step'])
+
+        channel_layer = get_channel_layer()
+        
+        async_to_sync(channel_layer.group_send)(
+            f"kyc_{session.id}",
+            {
+                "type": "SESSION_STEP_UPDATED",
+                "current_step": "FACE",
+                "session": {
+                    "pan_captured": True,
+                    "current_step": "FACE"
+                }
+            }
+        )
+
         return Response({
             'success': True,
             'message': 'PAN capture photo saved successfully',
             'photo': {
                 'id': str(session_photo.id),
                 'photo_url': photo_url,
-                'created_at': session_photo.created_at.isoformat()
+                'created_at': session_photo.created_at.isoformat(),
+                'dms_id': dms_id,
+                'dms_source': use_dms
             }
         }, status=status.HTTP_201_CREATED)
+
+
+class DMSDownloadView(views.APIView):
+    """Download document from DMS by ID"""
+    permission_classes = [IsAuthenticated]
+    
+    def get(self, request, dms_id):
+        """Download a document from DMS"""
+        if not dms_id:
+            return Response(
+                {'error': 'DMS ID is required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            from utils.dms_service import DMSService
+            content, content_type = DMSService.download_document(dms_id)
+            
+            # Return the raw binary with appropriate headers
+            from django.http import HttpResponse
+            response = HttpResponse(content, content_type=content_type)
+            response['Content-Disposition'] = f'inline; filename="document_{dms_id}"'
+            response['Cache-Control'] = 'no-store, no-cache'
+            return response
+            
+        except Exception as e:
+            logger.error(f"DMS download failed for {dms_id}: {str(e)}")
+            return Response(
+                {'error': f'Failed to download document: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 

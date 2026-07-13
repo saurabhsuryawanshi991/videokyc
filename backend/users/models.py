@@ -74,6 +74,15 @@ class User(AbstractBaseUser, PermissionsMixin):
     state = models.CharField(max_length=100, blank=True, null=True)
     pincode = models.CharField(max_length=10, blank=True, null=True)
     
+    # CRM Import fields
+    application_id = models.CharField(max_length=100, blank=True, null=True, db_index=True)
+    imported_from_crm = models.BooleanField(default=False)
+    
+    # DMS document IDs (from CRM Next document storage)
+    dms_selfie_id = models.CharField(max_length=100, blank=True, null=True)
+    dms_pan_id = models.CharField(max_length=100, blank=True, null=True)
+    dms_recording_id = models.CharField(max_length=100, blank=True, null=True)
+    
     # Status fields
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)

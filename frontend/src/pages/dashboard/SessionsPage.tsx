@@ -77,6 +77,7 @@ const SessionsPage: React.FC = () => {
     last_name: string;
     email: string;
     mobile: string;
+    application_id?: string;
   } | null>(null);
   const [formData, setFormData] = useState({
     customer_email: '',
@@ -84,6 +85,7 @@ const SessionsPage: React.FC = () => {
     customer_first_name: '',
     customer_last_name: '',
     scheduled_at: '',
+    application_id: '',
   });
   const [searchType, setSearchType] = useState<'mobile' | 'email'>('email');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -101,7 +103,7 @@ const SessionsPage: React.FC = () => {
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
 
   const handleCopyLink = (session: Session) => {
-    const link = `${window.location.origin}/join/${session.id}`;
+    const link = `${window.location.origin}/kycvideocall/join/${session.id}`;
     navigator.clipboard.writeText(link);
     setCopiedSessionId(session.id);
     setTimeout(() => setCopiedSessionId(null), 2000);
@@ -144,6 +146,7 @@ const SessionsPage: React.FC = () => {
       customer_first_name: '',
       customer_last_name: '',
       scheduled_at: '',
+      application_id: ''
     });
     setFormErrors({});
     setDlpSearchQuery('');
@@ -160,6 +163,7 @@ const SessionsPage: React.FC = () => {
       customer_first_name: '',
       customer_last_name: '',
       scheduled_at: '',
+      application_id: ''
     });
     setFormErrors({});
     setDlpSearchQuery('');
@@ -212,6 +216,7 @@ const SessionsPage: React.FC = () => {
   };
 
   const handleDLPSearch = async () => {
+
     if (!dlpSearchQuery || dlpSearchQuery.length < 2) {
       setFormErrors({ ...formErrors, dlp_search: 'Enter at least 2 characters to search' });
       return;
@@ -230,6 +235,7 @@ const SessionsPage: React.FC = () => {
     last_name: string;
     email: string;
     mobile: string;
+    application_id?: string;
   }) => {
     // First reset the search attempt flag to prevent "no customer found" message
     setDlpSearchAttempted(false);
@@ -246,6 +252,7 @@ const SessionsPage: React.FC = () => {
       customer_last_name: customer.last_name,
       customer_email: customer.email,
       customer_phone: customer.mobile,
+      application_id: customer.application_id || '',
     }));
   };
 
@@ -588,7 +595,7 @@ const SessionsPage: React.FC = () => {
                   placeholder={searchType === 'email' ? 'Enter email to search...' : 'Enter mobile number to search...'}
                   value={dlpSearchQuery}
                   onChange={(e) => setDlpSearchQuery(e.target.value)}
-                  onKeyPress={(e) => e.key === 'Enter' && handleDLPSearch()}
+                  onKeyDown={(e) => e.key === 'Enter' && handleDLPSearch()}
                   disabled={isCheckingCustomer}
                 />
                 <Button
@@ -617,6 +624,9 @@ const SessionsPage: React.FC = () => {
                     >
                       <Typography variant="body2">
                         <strong>{customer.first_name} {customer.last_name}</strong>
+                        {customer.application_id && (
+                          <Chip label={`ID: ${customer.application_id}`} size="small" sx={{ ml: 1, height: 20 }} />
+                        )}
                       </Typography>
                       <Typography variant="body2" color="text.secondary">
                         📧 {customer.email} | 📱 {customer.mobile}
@@ -688,7 +698,7 @@ const SessionsPage: React.FC = () => {
               type="email"
               value={formData.customer_email}
               onChange={handleFormChange}
-              onBlur={handleCheckCustomer}
+              // onBlur={handleCheckCustomer}
               error={!!formErrors.customer_email}
               helperText={formErrors.customer_email || 'Required - Email for the session'}
               placeholder="customer@example.com"

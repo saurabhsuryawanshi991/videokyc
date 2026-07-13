@@ -17,6 +17,7 @@ from .views import (
     PublicSessionConsentView,
     CustomerSessionCheckView,
     DLPCustomerSearchView,
+    BulkImportDLPCustomersView,
     SessionActionLogView,
     SessionActionLogCreateView,
 )
@@ -34,6 +35,7 @@ urlpatterns = [
     path('admin/create/', AdminSessionCreateView.as_view(), name='admin-session-create'),
     path('check-customer/', CustomerSessionCheckView.as_view(), name='customer-session-check'),
     path('search-dlp/', DLPCustomerSearchView.as_view(), name='dlp-customer-search'),
+    path('import-dlp/', BulkImportDLPCustomersView.as_view(), name='dlp-bulk-import'),
     path('queue/', SessionQueueView.as_view(), name='session-queue'),
     path('stats/', SessionStatsView.as_view(), name='session-stats'),
     path('<uuid:pk>/', SessionDetailView.as_view(), name='session-detail'),

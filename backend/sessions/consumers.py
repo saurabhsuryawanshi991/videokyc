@@ -2,6 +2,7 @@
 WebSocket Consumers for VideoKYC - WebRTC Signaling
 """
 import json
+import pdb
 import logging
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
@@ -15,10 +16,22 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
     WebSocket consumer for WebRTC signaling in Video KYC sessions.
     Handles offer/answer exchange, ICE candidates, and session events.
     """
+    # Group message handlers
+
+    async def session_updated(self, event):
+        await self.send(text_data=json.dumps(event["data"]))
+
+    async def SESSION_STEP_UPDATED(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "SESSION_STEP_UPDATED",
+            "session": event["session"]
+        }))
     
     async def connect(self):
         """Handle WebSocket connection"""
+
         self.session_id = self.scope['url_route']['kwargs']['session_id']
+
         self.room_group_name = f'kyc_{self.session_id}'
         self.user = self.scope.get('user')
         
@@ -80,7 +93,6 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
         try:
             data = json.loads(text_data)
             message_type = data.get('type')
-            
             handlers = {
                 'offer': self.handle_offer,
                 'answer': self.handle_answer,
@@ -92,9 +104,11 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
                 'recording_stopped': self.handle_recording_stopped,
                 'movement_verified': self.handle_movement_verified,
                 'chat_message': self.handle_chat_message,
+                'phrase_confirmed': self.handle_phrase_confirmed,
                 'session_event': self.handle_session_event,
                 'pan_capture_guide': self.handle_pan_capture_guide,
                 'image_quality_update': self.handle_image_quality_update,
+                'photo_captured': self.handle_photo_captured,
             }
             
             handler = handlers.get(message_type)
@@ -107,6 +121,23 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
             logger.error("Invalid JSON received")
         except Exception as e:
             logger.error(f"Error processing message: {str(e)}")
+
+    async def handle_photo_captured(self, data):
+        print('handle photo fired well')
+        await self.channel_layer.group_send(
+            self.room_group_name,
+            {
+                "type": "photo_captured_event",
+                "sender": self.channel_name,  # optional but useful
+            }
+        )
+
+    async def photo_captured_event(self, event):
+        print('event of photo captured fired')
+        await self.send(text_data=json.dumps({
+            "type": "photo_captured",
+            'sender_id': str(self.user.id),
+        }))
 
     async def handle_offer(self, data):
         """Handle WebRTC offer"""
@@ -152,6 +183,25 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
                 'sender_id': str(self.user.id)
             }
         )
+
+    async def handle_phrase_confirmed(self, data):
+        await self.channel_layer.group_send(
+            self.room_group_name,
+            {
+                'type': 'phrase_confirmed',
+                'verified': data.get('verified', False),
+                'sender_id': str(self.user.id),
+                'phrase_id': data.get('phrase_id')  # ✅ add this
+            }
+        )
+
+    async def phrase_confirmed(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'phrase_confirmed',
+            'verified': event.get('verified'),
+            'sender_id': event.get('sender_id'),
+            'phrase_id': event.get('phrase_id')  # optional but recommended
+        }))
 
     async def handle_movement_instruction(self, data):
         """Handle movement instruction"""
@@ -308,6 +358,7 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
             }))
 
     async def ice_candidate(self, event):
+        print(event['sender_id'], self.user.id, 'this is the sender value')
         if event['sender_id'] != str(self.user.id):
             await self.send(text_data=json.dumps({
                 'type': 'ice_candidate',
@@ -363,6 +414,7 @@ class VideoKYCConsumer(AsyncWebsocketConsumer):
         from .models import Session
         try:
             session = Session.objects.get(id=self.session_id)
+            
             return (
                 session.customer_id == self.user.id or
                 session.bank_officer_id == self.user.id or

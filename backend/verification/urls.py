@@ -3,8 +3,9 @@ Verification URLs for VideoKYC
 """
 from django.urls import path
 from .views import PhraseGenerateView, PhraseVerifyView, PhraseConfirmView, MovementTriggerView
-from .views_movement import MovementVerifyView, IDUploadView, IDVerifyView, PublicIDUploadView, SessionIDDocumentsView, PANCaptureView
+from .views_movement import MovementVerifyView, IDUploadView, IDVerifyView, PublicIDUploadView, SessionIDDocumentsView, PANCaptureView, DMSDownloadView
 from .views_face import FaceMatchView, VerificationSummaryView, PhotoCaptureView, PANFaceMatchView, PublicPANFaceMatchView, PANExtractAndMatchView
+from recording.views import RecordingUploadView
 
 app_name = 'verification'
 
@@ -24,6 +25,10 @@ urlpatterns = [
     path('id/<uuid:verification_id>/', IDVerifyView.as_view(), name='id-verify'),
     path('id/session/<uuid:session_id>/', SessionIDDocumentsView.as_view(), name='session-id-documents'),
     path('id/pan-capture/', PANCaptureView.as_view(), name='pan-capture'),
+    path('id/recording-capture/', RecordingUploadView.as_view(), name='recording-capture'),
+    
+    # DMS download
+    path('dms/download/<str:dms_id>', DMSDownloadView.as_view(), name='dms-download'),
     
     # Face match
     path('face/match/', FaceMatchView.as_view(), name='face-match'),

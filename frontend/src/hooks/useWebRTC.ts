@@ -84,6 +84,9 @@ export const useWebRTC = ({ sessionId, onOffer, onAnswer, onIceCandidate }: UseW
     try {
       const stream = await initializeMedia();
       const pc = createPeerConnection();
+
+      console.log(pc, stream, 'this is my peer connection and stream when creating offer');
+
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
       
       const offer = await pc.createOffer();

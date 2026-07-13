@@ -62,9 +62,9 @@ const OfficerKYCPage: React.FC = () => {
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioRecorderRef = useRef<MediaRecorder | null>(null);
+  // const audioRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
-  const recordedAudioChunksRef = useRef<Blob[]>([]);
+  // const recordedAudioChunksRef = useRef<Blob[]>([]);
   const [showFaceGuide, setShowFaceGuide] = useState(false);
   const [idDocuments, setIdDocuments] = useState<Array<{
     id: string;
@@ -75,8 +75,13 @@ const OfficerKYCPage: React.FC = () => {
     is_verified: boolean;
     document_url: string;
     created_at: string;
+    dms_id?: string;
+    dms_source?: boolean;
   }>>([]);
+  const [idDocumentsLoading, setIdDocumentsLoading] = useState(false);
   const [idDocumentDialogOpen, setIdDocumentDialogOpen] = useState(false);
+  const actionLogsFetchedRef = useRef<Map<string, number>>(new Map());
+  const lastFetchTimeRef = useRef<Record<string, number>>({});
   const [selectedIdDocument, setSelectedIdDocument] = useState<{
     id: string;
     id_type: string;
@@ -84,6 +89,8 @@ const OfficerKYCPage: React.FC = () => {
     extracted_name?: string;
     extracted_id_number?: string;
     document_url: string;
+    dms_id?: string;
+    dms_source?: boolean;
   } | null>(null);
 
   // Match Score state
@@ -114,6 +121,7 @@ const OfficerKYCPage: React.FC = () => {
 
   // PAN Capture state
   const [isPANCapturing, setIsPANCapturing] = useState(false);
+  const [isPanSaving, setIsPanSaving] = useState(false);
   const [showPANBox, setShowPANBox] = useState(false);
   // PAN Preview state - for showing captured image before saving
   const [panPreviewOpen, setPanPreviewOpen] = useState(false);
@@ -123,6 +131,19 @@ const OfficerKYCPage: React.FC = () => {
   // Image Quality state (received from customer)
   const [customerBrightness, setCustomerBrightness] = useState<number | null>(null);
   const [customerBlur, setCustomerBlur] = useState<number | null>(null);
+
+  const steps = ['Consent', 'Photo Capture', 'PAN Capture', 'Face Match', 'Movement Challenges', 'Phrase Verification'];
+
+  const fetchActionLogsThrottled = useCallback((id: string) => {
+    const now = Date.now();
+    const key = 'actionLogs';
+    const lastFetch = lastFetchTimeRef.current[key] || 0;
+    if (now - lastFetch < 1000) {
+      return;
+    }
+    lastFetchTimeRef.current[key] = now;
+    dispatch(fetchActionLogs(id));
+  }, [dispatch]);
 
   useEffect(() => {
     const initializeSession = async () => {
@@ -158,7 +179,7 @@ const OfficerKYCPage: React.FC = () => {
         initializeWebSocket();
         fetchVerificationSummary();
         fetchIDDocuments();
-        dispatch(fetchActionLogs(sessionId));
+        fetchActionLogsThrottled(sessionId);
       }
     };
 
@@ -168,6 +189,38 @@ const OfficerKYCPage: React.FC = () => {
       cleanup();
     };
   }, [sessionId, dispatch]);
+
+  // useEffect(() => {
+  //   if (!sessionId || !accessToken) return;
+
+  //   const loadSession = async () => {
+  //     try {
+  //       const response = await sessionsApi.getPublicSession(sessionId, accessToken);
+  //       if (response.data.success) {
+  //         setSession(response.data.session);
+  //         setIsLoading(false);
+  //       }
+  //     } catch (err) {
+  //       console.error('Failed to load session:', err);
+  //     }
+  //   };
+
+  //   loadSession();
+  // }, [sessionId, accessToken]);
+
+  // useEffect(() => {
+  //   if (session) {
+  //     let step = 0;
+  //     if (session.consent_given) step = 1;
+  //     if (session.photo_captured) step = 2;
+  //     if (session.id_verified) step = 3;
+  //     if (session.face_matched) step = 4;
+  //     if (session.movement_verified) step = 5;
+  //     if (session.phrase_verified) step = 6;
+  //     // Cap at steps.length - 1 = 5
+  //     setActiveStep(Math.min(step, steps.length - 1));
+  //   }
+  // }, [session]);
 
   // Connect local video to local stream when it changes
   useEffect(() => {
@@ -204,7 +257,7 @@ const OfficerKYCPage: React.FC = () => {
   const initializeWebSocket = () => {
     // Use wss:// when page is loaded over HTTPS, ws:// otherwise
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/kyc/${sessionId}/?token=${accessToken}`;
+    const wsUrl = `${protocol}//${window.location.host}/kycvideocall/ws/kyc/${sessionId}/?token=${accessToken}`;
     console.log('WebSocket URL:', wsUrl);
 
     const ws = new WebSocket(wsUrl);
@@ -231,8 +284,10 @@ const OfficerKYCPage: React.FC = () => {
 
     const pc = peerConnectionRef.current;
 
+    console.log(pc, 'this is perr conecnnhfhfh')
+
     // Handle WebRTC signaling
-    if (data.type === 'offer' && !pc) {
+    if (data && !pc) {
       console.log('Officer: Received offer from customer');
       // Create peer connection if it doesn't exist
       const newPc = new RTCPeerConnection({
@@ -244,6 +299,9 @@ const OfficerKYCPage: React.FC = () => {
 
       // Add local tracks
       const currentStream = localStreamRef.current;
+
+      console.log(currentStream, 'this is my current streams')
+
       if (currentStream) {
         currentStream.getTracks().forEach((track) => {
           newPc.addTrack(track, currentStream);
@@ -309,17 +367,22 @@ const OfficerKYCPage: React.FC = () => {
     } else if (data.type === 'movement_verified') {
       console.log('Officer: Movement verified, resetting active challenge');
       setActiveChallenge(null);
+      
+      // Notify customer that movement is verified
+      // if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      //   wsRef.current.send(JSON.stringify({ type: 'movement_verified' }));
+      // }
+      
       // Refresh both summary and session for UI consistency
       fetchVerificationSummary();
       if (sessionId) {
         dispatch(fetchSession(sessionId));
-        dispatch(fetchActionLogs(sessionId));
+        fetchActionLogsThrottled(sessionId);
       }
     } else if (data.type === 'image_quality_update') {
-      console.log('Officer: Image quality update received:', data);
 
       // Type-safe access to brightness and blur_score inside payload
-      const payload = data.payload as { brightness?: number; blur_score?: number };
+      const payload = data as { brightness?: number; blur_score?: number };
 
       if (payload?.brightness !== undefined) setCustomerBrightness(payload.brightness);
       if (payload?.blur_score !== undefined) setCustomerBlur(payload.blur_score);
@@ -341,44 +404,80 @@ const OfficerKYCPage: React.FC = () => {
   };
 
   const fetchIDDocuments = async () => {
+    setIdDocumentsLoading(true);
     try {
       const response = await verificationApi.getSessionIDDocuments(sessionId!);
       if (response.data.success) {
+        console.log(response.data.documents, 'these are my main documents');
         setIdDocuments(response.data.documents);
       }
     } catch (error) {
       console.error('Failed to fetch ID documents:', error);
+    } finally {
+      setIdDocumentsLoading(false);
     }
     // Also fetch action logs and refresh session for real-time verification status
-    dispatch(fetchActionLogs(sessionId!));
+    fetchActionLogsThrottled(sessionId!);
     dispatch(fetchSession(sessionId!));
   };
 
-  const handleViewIDDocument = (doc: {
+  const handleViewIDDocument = async (doc: {
     id: string;
     id_type: string;
     id_type_display: string;
     extracted_name?: string;
     extracted_id_number?: string;
     document_url: string;
+    dms_id?: string;
+    dms_source?: boolean;
   }) => {
-    setSelectedIdDocument(doc);
+    // If it's from DMS, fetch the document
+    if (doc.dms_id || (doc.dms_source && doc.document_url.startsWith('data:'))) {
+      console.log(doc, 'Downloaded DMS');
+      try {
+        const dmsId = doc.dms_id || doc.id;
+        const response = await verificationApi.downloadDmsDocument(dmsId);
+        
+        console.log('Downloaded DMS document my coument:', response);
+
+        const contentType = response.headers['content-type'] || 'image/jpeg';
+        const blob = new Blob([response.data], { type: contentType });
+        
+        if (blob.size === 0) {
+          throw new Error('Empty response');
+        }
+
+        const previewUrl = URL.createObjectURL(blob);
+
+        setSelectedIdDocument({
+          ...doc,
+          document_url: previewUrl,
+        });
+      } catch (err) {
+        console.error('Failed to fetch DMS document:', err);
+        dispatch(addNotification({ 
+          type: 'error', 
+          message: 'Failed to load document preview', 
+          duration: 5000 
+        }));
+        setSelectedIdDocument(doc);
+      }
+    } else {
+      setSelectedIdDocument(doc);
+    }
     setIdDocumentDialogOpen(true);
   };
 
   // Handle PAN Capture - two-click flow: 1st shows guide, 2nd captures cropped
   const handlePANCaptureClick = useCallback(() => {
     if (!showPANBox) {
-      // --- First click: show the overlay box on both screens ---
       setShowPANBox(true);
-      // Tell customer to show the guide
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'pan_capture_guide', show: true }));
       }
       return;
     }
 
-    // --- Second click: capture & crop, then hide ---
     const videoElement = remoteVideoRef.current;
     if (!videoElement) {
       dispatch(addNotification({ type: 'error', message: 'Customer video not available', duration: 5000 }));
@@ -395,7 +494,6 @@ const OfficerKYCPage: React.FC = () => {
     const videoWidth = videoElement.videoWidth || 1280;
     const videoHeight = videoElement.videoHeight || 720;
 
-    // Draw full frame
     const fullCanvas = document.createElement('canvas');
     fullCanvas.width = videoWidth;
     fullCanvas.height = videoHeight;
@@ -410,8 +508,8 @@ const OfficerKYCPage: React.FC = () => {
     fullCtx.drawImage(videoElement, 0, 0, videoWidth, videoHeight);
 
     // Crop to box region – same percentages as PanOverlay
-    const BOX_WIDTH_PCT = 0.5;
-    const BOX_ASPECT_RATIO = 2.5;
+    const BOX_WIDTH_PCT = 0.50;       // matches PanOverlay width: '50%'
+    const BOX_ASPECT_RATIO = 1.6;     // matches PanOverlay aspectRatio: '1.6 / 1'
     const boxW = videoWidth * BOX_WIDTH_PCT;
     const boxH = boxW / BOX_ASPECT_RATIO;
     const boxX = (videoWidth - boxW) / 2;   // centred
@@ -430,11 +528,10 @@ const OfficerKYCPage: React.FC = () => {
 
     cropCtx.drawImage(
       fullCanvas,
-      boxX, boxY, boxW, boxH,  // source rect
-      0, 0, cropCanvas.width, cropCanvas.height  // dest rect
+      boxX, boxY, boxW, boxH,
+      0, 0, cropCanvas.width, cropCanvas.height
     );
 
-    // Instead of uploading immediately, show preview
     cropCanvas.toBlob(async (blob) => {
       if (!blob) {
         dispatch(addNotification({ type: 'error', message: 'Failed to capture image', duration: 5000 }));
@@ -444,7 +541,6 @@ const OfficerKYCPage: React.FC = () => {
 
       const file = new File([blob], `pancard_bankusercap_${Date.now()}.jpg`, { type: 'image/jpeg' });
       
-      // Create data URL for preview
       const reader = new FileReader();
       reader.onload = () => {
         setPanPreviewImage(reader.result as string);
@@ -455,7 +551,6 @@ const OfficerKYCPage: React.FC = () => {
       reader.readAsDataURL(blob);
     }, 'image/jpeg', 0.9);
   }, [sessionId, dispatch, fetchIDDocuments, showPANBox, wsRef, setPanPreviewOpen, setPanPreviewImage, setPanPreviewFile, setShowPANBox]);
-
 
   const handleMatchScore = async () => {
     setMatchScoreLoading(true);
@@ -477,9 +572,19 @@ const OfficerKYCPage: React.FC = () => {
           match_percentage: response.data.match_percentage,
           face_matched: response.data.face_matched
         });
+        
+        // Notify customer via WebSocket that face match was completed
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ 
+            type: 'face_matched', 
+            matched: response.data.face_matched,
+            match_percentage: response.data.match_percentage
+          }));
+        }
+        
         // Refresh session and action logs to get the latest face_match_score
         dispatch(fetchSession(sessionId!));
-        dispatch(fetchActionLogs(sessionId!));
+        fetchActionLogsThrottled(sessionId!);
         dispatch(addNotification({ type: 'success', message: 'Match score calculated successfully', duration: 3000 }));
       } else {
         dispatch(addNotification({ type: 'error', message: response.data.message || 'Failed to calculate match score', duration: 5000 }));
@@ -499,7 +604,7 @@ const OfficerKYCPage: React.FC = () => {
       setActiveChallenge(movementType);
       await verificationApi.triggerMovement(sessionId!, movementType);
       dispatch(addNotification({ type: 'info', message: `Movement challenge: ${movementType}`, duration: 3000 }));
-      dispatch(fetchActionLogs(sessionId!));
+      fetchActionLogsThrottled(sessionId!);
       dispatch(fetchSession(sessionId!));
     } catch (error) {
       setActiveChallenge(null);
@@ -535,6 +640,12 @@ const OfficerKYCPage: React.FC = () => {
         
         // Then approve the session
         await dispatch(approveSession({ id: sessionId })).unwrap();
+        
+        // Notify customer via WebSocket that verification is complete
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'verification_complete', approved: true }));
+        }
+        
         dispatch(addNotification({ type: 'success', message: 'KYC approved', duration: 3000 }));
         navigate('/sessions');
       } catch (error) {
@@ -600,6 +711,8 @@ const OfficerKYCPage: React.FC = () => {
 
   const handleStartCall = async () => {
     const currentStream = localStreamRef.current;
+
+    console.log(currentStream, 'this is my current stream when starting call');
     if (!currentStream) {
       dispatch(addNotification({ type: 'error', message: 'Camera not initialized', duration: 5000 }));
       return;
@@ -619,6 +732,8 @@ const OfficerKYCPage: React.FC = () => {
         ],
       });
 
+      console.log(currentStream.getTracks(), 'these are my local tracks');
+
       // Add local tracks
       currentStream.getTracks().forEach((track) => {
         pc.addTrack(track, currentStream);
@@ -636,7 +751,7 @@ const OfficerKYCPage: React.FC = () => {
       // Handle ICE candidates
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          console.log('Officer: Sending ICE candidate');
+          console.log(event.candidate, 'candidate officer side');
           wsRef.current?.send(JSON.stringify({ type: 'ice_candidate', payload: event.candidate }));
         }
       };
@@ -648,6 +763,7 @@ const OfficerKYCPage: React.FC = () => {
 
       peerConnectionRef.current = pc;
 
+      console.log('Peer connection created, creating offer... officer page' , pc);
       // Create offer
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -657,6 +773,7 @@ const OfficerKYCPage: React.FC = () => {
       wsRef.current?.send(JSON.stringify({ type: 'offer', payload: offer }));
 
       setIsCallActive(true);
+
       dispatch(addNotification({ type: 'info', message: 'Calling customer...', duration: 3000 }));
       
       // Auto-start recording when call starts
@@ -669,7 +786,7 @@ const OfficerKYCPage: React.FC = () => {
       // Log CALL_STARTED action
       try {
         await sessionsApi.createActionLog(sessionId!, 'CALL_STARTED', 'Video call started by bank officer');
-        dispatch(fetchActionLogs(sessionId!));
+        fetchActionLogsThrottled(sessionId!);
       } catch (logError) {
         console.error('Failed to log CALL_STARTED:', logError);
       }
@@ -685,7 +802,7 @@ const OfficerKYCPage: React.FC = () => {
       if (sessionId) {
         try {
           await sessionsApi.createActionLog(sessionId, 'RECORDING_STOPPED', 'Recording stopped by bank officer');
-          dispatch(fetchActionLogs(sessionId));
+          fetchActionLogsThrottled(sessionId);
         } catch (logError) {
           console.error('Failed to log RECORDING_STOPPED:', logError);
         }
@@ -721,7 +838,7 @@ const OfficerKYCPage: React.FC = () => {
       if (sessionId) {
         try {
           await sessionsApi.createActionLog(sessionId, 'RECORDING_STARTED', 'Recording started by bank officer');
-          dispatch(fetchActionLogs(sessionId));
+          fetchActionLogsThrottled(sessionId);
         } catch (logError) {
           console.error('Failed to log RECORDING_STARTED:', logError);
         }
@@ -844,7 +961,7 @@ const OfficerKYCPage: React.FC = () => {
         console.error('Failed to update recording_captured:', updateError);
       }
       
-      dispatch(fetchActionLogs(sessionId!));
+      fetchActionLogsThrottled(sessionId!);
       dispatch(fetchSession(sessionId!));
 
       // Upload audio recording if available
@@ -859,12 +976,12 @@ const OfficerKYCPage: React.FC = () => {
       }
 
       // Trigger transcript generation after recording upload
-      try {
-        await transcriptApi.generate(sessionId!, 'small', 'en');
-        dispatch(addNotification({ type: 'info', message: 'Transcript generation started', duration: 3000 }));
-      } catch (transcriptError) {
-        console.error('Failed to trigger transcript:', transcriptError);
-      }
+      // try {
+      //   await transcriptApi.generate(sessionId!, 'small', 'en');
+      //   dispatch(addNotification({ type: 'info', message: 'Transcript generation started', duration: 3000 }));
+      // } catch (transcriptError) {
+      //   console.error('Failed to trigger transcript:', transcriptError);
+      // }
     } catch (error) {
       console.error('Upload failed:', error);
       dispatch(addNotification({ type: 'error', message: 'Failed to upload recording', duration: 5000 }));
@@ -876,7 +993,7 @@ const OfficerKYCPage: React.FC = () => {
     if (isCallActive && sessionId) {
       try {
         await sessionsApi.createActionLog(sessionId, 'CALL_ENDED', 'Video call ended by bank officer');
-        dispatch(fetchActionLogs(sessionId));
+        fetchActionLogsThrottled(sessionId);
       } catch (logError) {
         console.error('Failed to log CALL_ENDED:', logError);
       }
@@ -899,14 +1016,15 @@ const OfficerKYCPage: React.FC = () => {
       // Step 1: Capture and save photo to media/photo
       await verificationApi.capturePhoto(sessionId!, file);
       dispatch(addNotification({ type: 'success', message: 'Photo saved to server', duration: 3000 }));
-
-      // Step 2: Then call face match API
-      // await verificationApi.matchFace(sessionId!, file);
-      // dispatch(addNotification({ type: 'success', message: 'Face matched successfully', duration: 3000 }));
+      fetchIDDocuments();
+      // Step 2: Notify customer via WebSocket that photo was captured
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'photo_captured' }));
+      }
 
       // Refresh verification summary and session for real-time status
       fetchVerificationSummary();
-      dispatch(fetchActionLogs(sessionId!));
+      fetchActionLogsThrottled(sessionId!);
       dispatch(fetchSession(sessionId!));
     } catch (error) {
       console.error('Failed to capture photo:', error);
@@ -969,39 +1087,41 @@ const OfficerKYCPage: React.FC = () => {
             challengeName={activeChallenge ?? undefined}
           />
           {/* Image Quality Indicators - Below Video */}
-          <Box
-            sx={{
-              mt: 1,
-              p: 1.5,
-              bgcolor: 'rgba(0,0,0,0.8)',
-              borderRadius: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 1,
-            }}
-          >
-            <Typography variant="subtitle2" sx={{ color: '#fff', mb: 0.5 }}>
-              Customer Camera Quality
-            </Typography>
-            {/* Lighting/Brightness */}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography variant="caption" sx={{ color: '#fff', minWidth: 60 }}>
-                Lighting:
+          {( isCallActive &&
+            <Box
+              sx={{
+                mt: 1,
+                p: 1.5,
+                bgcolor: 'rgba(0,0,0,0.8)',
+                borderRadius: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1,
+              }}
+            >
+              <Typography variant="subtitle2" sx={{ color: '#fff', mb: 0.5 }}>
+                Customer Camera Quality
               </Typography>
-              <Typography variant="body2" sx={{ color: '#fff' }}>
-                {customerBrightness !== null ? `${customerBrightness}%` : '--'}
-              </Typography>
+              {/* Lighting/Brightness */}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Typography variant="caption" sx={{ color: '#fff', minWidth: 60 }}>
+                  Lighting:
+                </Typography>
+                <Typography variant="body2" sx={{ color: '#fff' }}>
+                  {customerBrightness !== null ? `${customerBrightness}%` : '--'}
+                </Typography>
+              </Box>
+              {/* Focus/Blur - Show focus quality as 100 - blur_score */}
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Typography variant="caption" sx={{ color: '#fff', minWidth: 60 }}>
+                  Focus:
+                </Typography>
+                <Typography variant="body2" sx={{ color: '#fff' }}>
+                  {customerBlur !== null ? `${customerBlur}%` : '--'}
+                </Typography>
+              </Box>
             </Box>
-            {/* Focus/Blur - Show focus quality as 100 - blur_score */}
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography variant="caption" sx={{ color: '#fff', minWidth: 60 }}>
-                Focus:
-              </Typography>
-              <Typography variant="body2" sx={{ color: '#fff' }}>
-                {customerBlur !== null ? `${100 - customerBlur}%` : '--'}
-              </Typography>
-            </Box>
-          </Box>
+          )}
         </Grid>
 
         {/* Verification Status - Middle */}
@@ -1013,12 +1133,13 @@ const OfficerKYCPage: React.FC = () => {
               </Typography>
               <List dense>
                 <VerificationItem label="Customer Consent" verified={currentSession?.consent_given || false} />
-                <VerificationItem label="ID Document Verified" verified={currentSession?.id_verified || false} />
-                <VerificationItem label="Face Match" verified={currentSession?.face_matched || false} />
-                <VerificationItem label="Phrase Verification" verified={currentSession?.phrase_verified || false} />
-                <VerificationItem label="Movement Check" verified={currentSession?.movement_verified || false} />
                 <VerificationItem label="Photo Capture" verified={currentSession?.photo_captured || false} />
-                <VerificationItem label="Recording Capture" verified={currentSession?.recording_captured || false} />
+                <VerificationItem label="PAN Capture" verified={currentSession?.pan_captured || false} />
+                <VerificationItem label="Face Match" verified={currentSession?.face_match_score ? true : false} />
+                <VerificationItem label="Movement Challenges" verified={currentSession?.movement_verified || false} />
+                <VerificationItem label="Phrase Verification" verified={currentSession?.phrase_verified || false} />
+                
+                {/* <VerificationItem label="Recording Capture" verified={currentSession?.recording_captured || false} /> */}
               </List>
 
               <Divider sx={{ my: 2 }} />
@@ -1027,7 +1148,14 @@ const OfficerKYCPage: React.FC = () => {
               <Typography variant="subtitle2" sx={{ mb: 1 }}>
                 ID Documents
               </Typography>
-              {idDocuments.length > 0 ? (
+              {idDocumentsLoading ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                  <CircularProgress size={20} />
+                  <Typography variant="body2" color="text.secondary">
+                    Loading documents...
+                  </Typography>
+                </Box>
+              ) : idDocuments.length > 0 ? (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
                   {idDocuments.map((doc) => (
                     <Card key={doc.id} variant="outlined" sx={{ p: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1063,6 +1191,7 @@ const OfficerKYCPage: React.FC = () => {
                 variant="outlined"
                 startIcon={isPANCapturing ? <CircularProgress size={20} /> : <CameraAltIcon />}
                 fullWidth
+                disabled={!currentSession?.photo_captured}
                 onClick={handlePANCaptureClick}
                 // disabled={isPANCapturing}
                 sx={{ mb: 2 }}
@@ -1074,6 +1203,7 @@ const OfficerKYCPage: React.FC = () => {
               <Button
                 variant="contained"
                 startIcon={<CompareArrowsIcon />}
+                disabled={!currentSession?.pan_captured || matchScoreLoading}
                 fullWidth
                 onClick={handleMatchScore}
                 sx={{ mb: 1, bgcolor: '#9c27b0' }}
@@ -1106,155 +1236,218 @@ const OfficerKYCPage: React.FC = () => {
 
               <Divider sx={{ my: 2 }} />
 
-              <Typography variant="subtitle2" sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                Movement Challenges
-                {activeChallenge && (
-                  <Button size="small" color="error" onClick={() => {
-                    // Send reset message to customer via WebSocket
-                    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                      wsRef.current.send(JSON.stringify({ type: 'movement_reset', payload: null }));
-                    }
-                    setActiveChallenge(null);
-                  }}>
-                    Reset
-                  </Button>
-                )}
-              </Typography>
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-                {['BLINK', 'HEAD_LEFT', 'HEAD_RIGHT', 'HEAD_UP', 'HEAD_DOWN', 'SMILE'].map((movement) => {
-                  const isCompleted = completedMovements.includes(movement);
-                  return (
-                    <Button
-                      key={movement}
-                      size="small"
-                      variant={activeChallenge === movement ? "contained" : "outlined"}
-                      color={isCompleted ? "success" : activeChallenge === movement ? "primary" : "inherit"}
-                      disabled={activeChallenge !== null && activeChallenge !== movement}
-                      onClick={() => handleTriggerMovement(movement)}
-                      startIcon={isCompleted ? <CheckCircleIcon /> : undefined}
-                    >
-                      {movement.replace('_', ' ')}
-                      {activeChallenge === movement && <CircularProgress size={12} sx={{ ml: 1, color: '#fff' }} />}
-                    </Button>
-                  );
-                })}
-              </Box>
+              {(
+                isCallActive && 
+                <>
+                  <Typography variant="subtitle2" sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    Movement Challenges
+                    {activeChallenge && (
+                      <Button size="small" color="error" onClick={() => {
+                        // Send reset message to customer via WebSocket
+                        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                          wsRef.current.send(JSON.stringify({ type: 'movement_reset', payload: null }));
+                        }
+                        setActiveChallenge(null);
+                      }}>
+                        Reset
+                      </Button>
+                    )}
+                  </Typography>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                    {['BLINK', 'HEAD_LEFT', 'HEAD_RIGHT', 'HEAD_UP', 'HEAD_DOWN', 'SMILE'].map((movement) => {
+                      const isCompleted = completedMovements.includes(movement);
+                      return (
+                        <Button
+                          key={movement}
+                          size="small"
+                          variant={activeChallenge === movement ? "contained" : "outlined"}
+                          color={isCompleted ? "success" : activeChallenge === movement ? "primary" : "inherit"}
+                          disabled={
+                            ((score => typeof score !== "number" || isNaN(score) || score <= 0)(
+                              Number(currentSession?.face_match_score)
+                            ))
+                          }
+                          onClick={() => handleTriggerMovement(movement)}
+                          startIcon={isCompleted ? <CheckCircleIcon /> : undefined}
+                        >
+                          {movement.replace('_', ' ')}
+                          {activeChallenge === movement && <CircularProgress size={12} sx={{ ml: 1, color: '#fff' }} />}
+                        </Button>
+                      );
+                    })}
+                  </Box>
+                </> 
+              )}
 
               <Divider sx={{ my: 2 }} />
 
-              {/* Phrase Verification Section */}
-              <Typography variant="subtitle2" sx={{ mb: 1, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                Phrase Verification
-                {currentPhrase && (
-                  <Button size="small" color="error" onClick={() => {
-                    // Send reset message to customer via WebSocket
-                    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                      wsRef.current.send(JSON.stringify({ type: 'phrase_reset', payload: null }));
-                    }
-                    setCurrentPhrase('');
-                  }}>
-                    Reset
-                  </Button>
-                )}
-              </Typography>
-              <Box>
-                <Button 
-                  size="small" 
-                  variant="outlined"
-                  onClick={async () => {
-                    if (!sessionId) return;
-                    try {
-                      const response = await verificationApi.generatePhrase(sessionId);
-                      // API returns phrase object directly in response.data.phrase
-                      console.log('Generated phrase response:', response.data); 
-                      
-                      // The API returns { success: true, phrase: { id, session, phrase, ... } }
-                      // Extract the actual phrase text from the nested phrase object
-                      const phraseObj = response.data?.phrase;
-                      const phraseText = phraseObj?.phrase || phraseObj || String(response.data);
-                      const phraseId = phraseObj?.id || null;
-                      console.log('Extracted phrase text:', phraseText, 'phraseId:', phraseId);
-                      
-                      // Update officer's display
-                      setCurrentPhrase(phraseText);
-                      setCurrentPhraseId(phraseId);
-                      
-                      dispatch(addNotification({ type: 'success', message: 'New phrase generated', duration: 3000 }));
-                      // Send phrase to customer via WebSocket
-                      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                        wsRef.current.send(JSON.stringify({ 
-                          type: 'phrase_display', 
-                          phrase: phraseText,
-                          expires_at: phraseObj?.expires_at || null
-                        }));
-                      }
-                    } catch (error) {
-                      dispatch(addNotification({ type: 'error', message: 'Failed to generate phrase', duration: 5000 }));
-                    }
-                  }}
-                >
-                  Generate New Phrase
-                </Button>
-                {currentPhrase && (
-                  <Box sx={{ p: 2, bgcolor: 'primary.main', borderRadius: 1, textAlign: 'center', mt: 1 }}>
-                    <Typography variant="body2" sx={{ color: 'primary.contrastText', mb: 1 }}>
-                      Speak this phrase:
-                    </Typography>
-                    <Typography variant="h6" sx={{ color: 'primary.contrastText', fontWeight: 500 }}>
-                      "{currentPhrase}"
-                    </Typography>
-                    <Button
-                      variant="contained"
-                      color="success"
-                      size="small"
-                      sx={{ mt: 2 }}
-                      onClick={async () => {
-                        if (!sessionId || !currentPhraseId) return;
-                        try {
-                          // Manually confirm the phrase - officer confirms using phrase_id
-                          const response = await verificationApi.confirmPhrase(currentPhraseId);
-                          console.log('Phrase confirmation response:', response.data);
-                          
-                          // Refresh session data to update verification status
-                          dispatch(fetchSession(sessionId));
-                          dispatch(fetchActionLogs(sessionId));
-                          fetchVerificationSummary();
-                          dispatch(addNotification({ 
-                            type: 'success', 
-                            message: 'Phrase verification confirmed', 
-                            duration: 3000 
-                          }));
-                          
-                          // Send notification to customer
-                          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                            wsRef.current.send(JSON.stringify({ 
-                              type: 'phrase_confirmed', 
-                              verified: true
-                            }));
+              {isCallActive && (
+                <>
+                  <Typography
+                    variant="subtitle2"
+                    sx={{
+                      mb: 1,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center'
+                    }}
+                  >
+                    Phrase Verification
+
+                    {currentPhrase && (
+                      <Button
+                        size="small"
+                        color="error"
+                        disabled={!currentPhrase && !currentSession?.movement_verified}
+                        onClick={() => {
+                          if (wsRef.current?.readyState === WebSocket.OPEN) {
+                            wsRef.current.send(JSON.stringify({ type: 'phrase_reset' }));
                           }
-                          
-                          // Clear the phrase after confirmation
                           setCurrentPhrase('');
-                          setCurrentPhraseId(null);
+                        }}
+                      >
+                        Reset
+                      </Button>
+                    )}
+                  </Typography>
+
+                  <Box>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={!currentSession?.movement_verified}
+                      onClick={async () => {
+                        if (!sessionId) return;
+
+                        try {
+                          const response = await verificationApi.generatePhrase(sessionId);
+                          const phraseObj = response.data?.phrase;
+
+                          const phraseText =
+                            phraseObj?.phrase || phraseObj || String(response.data);
+
+                          const phraseId = phraseObj?.id || null;
+
+                          setCurrentPhrase(phraseText);
+                          setCurrentPhraseId(phraseId);
+
+                          dispatch(
+                            addNotification({
+                              type: 'success',
+                              message: 'New phrase generated',
+                              duration: 3000
+                            })
+                          );
+
+                          if (wsRef.current?.readyState === WebSocket.OPEN) {
+                            wsRef.current.send(
+                              JSON.stringify({
+                                type: 'phrase_display',
+                                phrase: phraseText,
+                                expires_at: phraseObj?.expires_at || null
+                              })
+                            );
+                          }
                         } catch (error) {
-                          dispatch(addNotification({ 
-                            type: 'error', 
-                            message: 'Failed to confirm phrase verification', 
-                            duration: 5000 
-                          }));
+                          dispatch(
+                            addNotification({
+                              type: 'error',
+                              message: 'Failed to generate phrase',
+                              duration: 5000
+                            })
+                          );
                         }
                       }}
                     >
-                      Confirm Phrase Verification
+                      Generate New Phrase
                     </Button>
+
+                    {currentPhrase ? (
+                      <Box
+                        sx={{
+                          p: 2,
+                          bgcolor: 'primary.main',
+                          borderRadius: 1,
+                          textAlign: 'center',
+                          mt: 1
+                        }}
+                      >
+                        <Typography
+                          variant="body2"
+                          sx={{ color: 'primary.contrastText', mb: 1 }}
+                        >
+                          Speak this phrase:
+                        </Typography>
+
+                        <Typography
+                          variant="h6"
+                          sx={{ color: 'primary.contrastText', fontWeight: 500 }}
+                        >
+                          "{currentPhrase}"
+                        </Typography>
+
+                        <Button
+                          variant="contained"
+                          color="success"
+                          size="small"
+                          sx={{ mt: 2 }}
+                          onClick={async () => {
+                            if (!sessionId || !currentPhraseId) return;
+
+                            try {
+                              await verificationApi.confirmPhrase(currentPhraseId);
+
+                              dispatch(fetchSession(sessionId));
+                              fetchActionLogsThrottled(sessionId);
+                              fetchVerificationSummary();
+
+                              dispatch(
+                                addNotification({
+                                  type: 'success',
+                                  message: 'Phrase verification confirmed',
+                                  duration: 3000
+                                })
+                              );
+
+                              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                                console.log('Sending phrase confirmed message');
+                                wsRef.current.send(
+                                  JSON.stringify({
+                                    type: 'phrase_confirmed',
+                                    verified: true
+                                  })
+                                );
+                              }
+
+                              setCurrentPhrase('');
+                              setCurrentPhraseId(null);
+                            } catch (error) {
+                              dispatch(
+                                addNotification({
+                                  type: 'error',
+                                  message: 'Failed to confirm phrase verification',
+                                  duration: 5000
+                                })
+                              );
+                            }
+                          }}
+                        >
+                          Confirm Phrase Verification
+                        </Button>
+                      </Box>
+                    ) : (
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ mt: 1 }}
+                      >
+                        Click "Generate New Phrase" to create a verification phrase for the customer to speak.
+                      </Typography>
+                    )}
                   </Box>
-                )}
-                {!currentPhrase && (
-                  <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                    Click "Generate New Phrase" to create a verification phrase for the customer to speak.
-                  </Typography>
-                )}
-              </Box>
+                </>
+              )}
+              {/* Phrase Verification Section */}
             </CardContent>
           </Card>
         </Grid>
@@ -1292,13 +1485,11 @@ const OfficerKYCPage: React.FC = () => {
                 <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 'bold' }}>
                   Session Activity Logs
                 </Typography>
-                {isLoadingLogs ? (
-                  <CircularProgress size={24} />
-                ) : actionLogs.length > 0 ? (
-                  <List dense sx={{ maxHeight: 440, overflow: 'auto', bgcolor: 'grey.100', borderRadius: 1 }}>
+                { actionLogs.length > 0 ? (
+                  <List dense sx={{ maxHeight: 540, overflow: 'auto', bgcolor: 'grey.100', borderRadius: 1 }}>
                     {actionLogs
                       .slice()
-                      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+                      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                       .map((log, index) => {
                         const logTime = new Date(log.created_at);
                         const sessionStart = currentSession?.started_at ? new Date(currentSession.started_at) : null;
@@ -1309,7 +1500,7 @@ const OfficerKYCPage: React.FC = () => {
                           const secs = seconds % 60;
                           return `+${mins}m ${secs}s`;
                         };
-                        
+
                         // Get action display name
                         const actionLabels: Record<string, string> = {
                           'SESSION_STARTED': '📹 Session Started',
@@ -1550,6 +1741,7 @@ const OfficerKYCPage: React.FC = () => {
           <Button 
             variant="outlined" 
             color="error"
+            disabled={isPanSaving}
             onClick={() => {
               setPanPreviewOpen(false);
               setPanPreviewImage(null);
@@ -1562,20 +1754,23 @@ const OfficerKYCPage: React.FC = () => {
           <Button 
             variant="contained" 
             color="primary"
+            disabled={isPanSaving}
             onClick={async () => {
               if (!panPreviewFile || !sessionId) {
                 dispatch(addNotification({ type: 'error', message: 'No image to save', duration: 5000 }));
                 return;
               }
               
+              setIsPanSaving(true);
               try {
                 await verificationApi.uploadPANCapture(sessionId, panPreviewFile);
-                dispatch(addNotification({ type: 'success', message: 'PAN captured successfully', duration: 3000 }));
                 fetchIDDocuments();
+                dispatch(addNotification({ type: 'success', message: 'PAN captured successfully', duration: 3000 }));
               } catch (error) {
                 console.error('Failed to upload PAN capture:', error);
                 dispatch(addNotification({ type: 'error', message: 'Failed to capture PAN', duration: 5000 }));
               } finally {
+                setIsPanSaving(false);
                 setPanPreviewOpen(false);
                 setPanPreviewImage(null);
                 setPanPreviewFile(null);
@@ -1587,7 +1782,7 @@ const OfficerKYCPage: React.FC = () => {
               }
             }}
           >
-            Save
+            {isPanSaving ? 'Saving PAN...' : 'Save'}
           </Button>
         </DialogActions>
       </Dialog>

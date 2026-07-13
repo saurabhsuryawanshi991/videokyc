@@ -24,6 +24,7 @@ class JWTAuthMiddleware:
         # Get token from query string
         query_string = scope.get('query_string', b'').decode()
         query_params = parse_qs(query_string)
+        print(query_params, 'the queey params value it is')
         token = query_params.get('token', [None])[0]
         
         if token:

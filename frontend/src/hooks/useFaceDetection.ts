@@ -54,6 +54,7 @@ export const useFaceDetection = (
           faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
           faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
           faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL),
+          // faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
         ])
         setModelsLoaded(true)
       } catch {
@@ -81,71 +82,73 @@ export const useFaceDetection = (
 
   // --- Image Quality Functions ---
   const calculateBrightness = (imageData: ImageData): number => {
-    const data = imageData.data
-    let totalLuma = 0
-    // Skip every 4th pixel for performance
+    const data = imageData.data;
+    let total = 0;
+
     for (let i = 0; i < data.length; i += 16) {
-      const r = data[i]
-      const g = data[i + 1]
-      const b = data[i + 2]
-      // Standard perceived luminance coefficients
-      totalLuma += 0.299 * r + 0.587 * g + 0.114 * b
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+
+      total += 0.299 * r + 0.587 * g + 0.114 * b;
     }
-    const pixelsSampled = data.length / 16
-    return totalLuma / pixelsSampled
-  }
+
+    const pixelsSampled = data.length / (4 * 4);
+    return total / pixelsSampled;
+  };
 
   const calculateBlur = (imageData: ImageData): number => {
-    const { width, height, data } = imageData
-    // We only need grayscale data for edge detection
-    const grayscale = new Float32Array(width * height)
+    const { width, height, data } = imageData;
+
+    const gray = new Float32Array(width * height);
+
     for (let i = 0; i < data.length; i += 4) {
-      grayscale[i / 4] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]
+      gray[i / 4] =
+        0.299 * data[i] +
+        0.587 * data[i + 1] +
+        0.114 * data[i + 2];
     }
 
-    // Standard 3x3 Laplacian edge-detection kernel
-    const laplacianKernel = [
-      0, 1, 0,
-      1, -4, 1,
-      0, 1, 0
-    ]
+    let mean = 0;
+    let variance = 0;
+    let count = 0;
 
-    let mean = 0
-    let variance = 0
-    let edgePixelCount = 0
-    const edgeData = new Float32Array(width * height)
-
-    // Convolve with Laplacian kernel (ignoring borders for simplicity)
     for (let y = 1; y < height - 1; y++) {
       for (let x = 1; x < width - 1; x++) {
-        const center = y * width + x
-        let sum = 0
+        const i = y * width + x;
 
-        sum += grayscale[center - width] * laplacianKernel[1] // Top
-        sum += grayscale[center - 1] * laplacianKernel[3] // Left
-        sum += grayscale[center] * laplacianKernel[4] // Center
-        sum += grayscale[center + 1] * laplacianKernel[5] // Right
-        sum += grayscale[center + width] * laplacianKernel[7] // Bottom
+        const laplacian =
+          gray[i - width] +
+          gray[i - 1] +
+          gray[i + 1] +
+          gray[i + width] -
+          4 * gray[i];
 
-        edgeData[center] = sum
-        mean += sum
-        edgePixelCount++
+        mean += laplacian;
+        count++;
       }
     }
 
-    mean /= edgePixelCount
+    mean /= count;
 
-    // Compute variance
     for (let y = 1; y < height - 1; y++) {
       for (let x = 1; x < width - 1; x++) {
-        const center = y * width + x
-        const diff = edgeData[center] - mean
-        variance += diff * diff
+        const i = y * width + x;
+
+        const laplacian =
+          gray[i - width] +
+          gray[i - 1] +
+          gray[i + 1] +
+          gray[i + width] -
+          4 * gray[i];
+
+        const diff = laplacian - mean;
+        variance += diff * diff;
       }
     }
 
-    return variance / edgePixelCount
-  }
+    return variance / count;
+  };
 
   // --- Main detection loop ---
   useEffect(() => {
@@ -300,6 +303,7 @@ export const useFaceDetection = (
 
         // Check blur (Variance of Laplacian)
         blurScore = calculateBlur(imageData)
+
         // High variance = sharp edges (in focus)
         // Low variance = no sharp edges (blurry) - also covered camera will have very low variance
         isBlurry = blurScore < 30

@@ -6,6 +6,14 @@ from django.db import models
 from django.conf import settings
 from django.utils import timezone
 
+class KYCStep(models.TextChoices):
+    CONSENT = "CONSENT", "Consent"
+    PHOTO = "PHOTO", "Photo Capture"
+    PAN = "PAN", "PAN Capture"
+    FACE = "FACE", "Face Match"
+    MOVEMENT = "MOVEMENT", "Movement"
+    PHRASE = "PHRASE", "Phrase"
+    COMPLETED = "COMPLETED", "Completed"
 
 class SessionStatus(models.TextChoices):
     """Session status choices"""
@@ -47,6 +55,12 @@ class Session(models.Model):
         default=SessionStatus.SCHEDULED,
         db_index=True
     )
+
+    current_step = models.CharField(
+        max_length=20,
+        choices=KYCStep.choices,
+        default=KYCStep.CONSENT
+    )
     
     # Scheduling
     scheduled_at = models.DateTimeField(null=True, blank=True)
@@ -78,6 +92,7 @@ class Session(models.Model):
     face_matched = models.BooleanField(default=False)
     face_match_score = models.FloatField(null=True, blank=True, help_text="Face matching score (0-1)")
     photo_captured = models.BooleanField(default=False)
+    pan_captured = models.BooleanField(default=False)
     recording_captured = models.BooleanField(default=False)
     
     # Decision

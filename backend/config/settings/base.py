@@ -35,7 +35,7 @@ SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'change-me-in-production-with-s
 
 DEBUG = False
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+ALLOWED_HOSTS = ["*"]
 
 # Application definition
 DJANGO_APPS = [
@@ -78,7 +78,6 @@ MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
@@ -88,6 +87,10 @@ MIDDLEWARE = [
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 ROOT_URLCONF = 'config.urls'
+
+CSRF_TRUSTED_ORIGINS = [
+    'https://myuat.crmnextlab.com',
+]
 
 TEMPLATES = [
     {
@@ -152,7 +155,7 @@ USE_I18N = True
 USE_TZ = True
 
 # Static files
-STATIC_URL = '/static/'
+STATIC_URL = '/kycvideocall/static/'
 
 STATICFILES_DIRS = [
     BASE_DIR / 'static',          # your current files (React build copied here)
@@ -170,26 +173,36 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Redis Configuration - use localhost for development, redis for docker
 _django_env = os.environ.get('DJANGO_ENV', 'development')
-_default_redis_host = 'localhost' if _django_env == 'development' else 'redis'
+_default_redis_host = 'redis' if _django_env == 'development' else 'redis'
 REDIS_HOST = os.environ.get('REDIS_HOST', _default_redis_host)
 REDIS_PORT = os.environ.get('REDIS_PORT', '6379')
 REDIS_URL = f'redis://{REDIS_HOST}:{REDIS_PORT}'
 
+raw_port = os.environ.get('REDIS_PORT', '6379')
+if raw_port.startswith('tcp://'):
+    REDIS_PORT = '6379'
+else:
+    REDIS_PORT = raw_port
+
+# 3. Construct URL
+REDIS_URL = f'redis://{REDIS_HOST}:{REDIS_PORT}'
 
 # Django Channels
 CHANNEL_LAYERS = {
     'default': {
-        'BACKEND': 'channels_redis.core.RedisChannelLayer',
-        'CONFIG': {
-            'hosts': [(REDIS_HOST, int(REDIS_PORT))],
-            'capacity': 1500,
-            'expiry': 10,
-        },
+        # 'BACKEND': 'channels_redis.core.RedisChannelLayer',
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+        # 'CONFIG': {
+        #     # Now int() will work because REDIS_PORT is guaranteed to be a digit string
+        #     'hosts': [(REDIS_HOST, int(REDIS_PORT))],
+        #     'capacity': 1500,
+        #     'expiry': 10,
+        # },
     },
 }
 
 # Celery Configuration
-CELERY_BROKER_URL = f'{REDIS_URL}/0'
+# CELERY_BROKER_URL = f'{REDIS_URL}/0'
 CELERY_RESULT_BACKEND = 'django-db'
 CELERY_CACHE_BACKEND = 'django-cache'
 CELERY_ACCEPT_CONTENT = ['json']
@@ -215,14 +228,6 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
-    'DEFAULT_THROTTLE_CLASSES': [
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle',
-    ],
-    'DEFAULT_THROTTLE_RATES': {
-        'anon': '100/hour',
-        'user': '1000/hour',
-    },
     'EXCEPTION_HANDLER': 'config.exceptions.custom_exception_handler',
 }
 
@@ -255,16 +260,29 @@ DEFAULT_CORS_ORIGINS = [
 
 # Read from environment variable (comma-separated) if set
 _cors_env = os.environ.get("CORS_ALLOWED_ORIGINS", "")
-if _cors_env:
-    CORS_ALLOWED_ORIGINS = [origin.strip() for origin in _cors_env.split(",")]
+
+if _cors_env == "*":
+    CORS_ALLOW_ALL_ORIGINS = True
+    CORS_ALLOWED_ORIGINS = []
 else:
-    CORS_ALLOWED_ORIGINS = DEFAULT_CORS_ORIGINS
+    CORS_ALLOW_ALL_ORIGINS = False
+    if _cors_env:
+        CORS_ALLOWED_ORIGINS = [origin.strip() for origin in _cors_env.split(",")]
+    else:
+        CORS_ALLOWED_ORIGINS = DEFAULT_CORS_ORIGINS
+
 CORS_ALLOW_CREDENTIALS = True
 CORS_PREFLIGHT_ACCESS_CONTROL_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [
     'accept', 'accept-encoding', 'authorization', 'content-type',
     'dnt', 'origin', 'user-agent', 'x-csrftoken', 'x-requested-with',
     'x-session-token',
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    'https://myuat.crmnextlab.com',
+    'http://localhost:8000',
+    'http://127.0.0.1:8000',
 ]
 
 # Security Settings
@@ -304,6 +322,16 @@ DMS_SETTINGS = {
     'LAYOUT_ID': os.environ.get('DMS_LAYOUT_ID', '5008'),
     'CONFIG_ID': int(os.environ.get('DMS_CONFIG_ID', '1')),
     'OBJECT_TYPE': os.environ.get('DMS_OBJECT_TYPE', '100286'),
+}
+
+# CRM Next DMS Settings
+CRM_NEXT_USERNAME = os.environ.get('CRM_NEXT_USERNAME', 'demo@acidaes.com')
+CRM_NEXT_PASSWORD = os.environ.get('CRM_NEXT_PASSWORD', 'DLP@2025PIC')
+CRM_NEXT_BASE_URLS = {
+    'default': os.environ.get('CRM_NEXT_BASE_URL', 'https://myuat.crmnextlab.com/restapidlp2'),
+    'uat': 'https://myuat.crmnextlab.com/restapidlp2',
+    'prod': 'https://dlp.businessbywire.com/restapidlp4',
+    'rhb': 'https://picdemo.businessbywire.com/restapi5',
 }
 
 # Face Match API Settings (External PAN Face Match Service)

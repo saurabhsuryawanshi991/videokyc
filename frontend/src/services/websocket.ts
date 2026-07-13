@@ -28,7 +28,7 @@ class WebSocketService {
       
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.host;
-      const wsUrl = `${protocol}//${host}/ws/kyc/${sessionId}/?token=${token}`;
+      const wsUrl = `${protocol}//${host}/kycvideocall/ws/kyc/${sessionId}/?token=${token}`;
 
       this.socket = new WebSocket(wsUrl);
 
@@ -47,7 +47,6 @@ class WebSocketService {
       };
 
       this.socket.onclose = (event) => {
-        console.log('WebSocket closed:', event.code, event.reason);
         this.handleReconnect();
       };
 
@@ -88,8 +87,6 @@ class WebSocketService {
 
     const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000);
     this.reconnectAttempts++;
-
-    console.log(`Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
 
     this.reconnectTimeout = setTimeout(() => {
       if (this.sessionId && this.role) {

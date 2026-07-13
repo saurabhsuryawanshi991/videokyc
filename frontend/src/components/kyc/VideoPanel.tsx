@@ -77,11 +77,16 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
   const [isLocalMain, setIsLocalMain] = useState(false);
   const [pipSize, setPipSize] = useState<'standard' | 'large' | 'hidden'>('standard');
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [pendingBlob, setPendingBlob] = useState<Blob | null>(null);
+  const [isSavingPhoto, setIsSavingPhoto] = useState(false);
 
   // Disable face guide when PAN capture guide is shown
   const effectiveShowFaceGuide = showPANCaptureGuide ? false : showFaceGuide;
 
   // AI Face Detection Integration
+  useEffect(() => {
+    setIsLocalMain(faceDetectionTarget === 'remote');
+  }, [faceDetectionTarget]);
 
   const videoRef = faceDetectionTarget === 'local' ? localVideoRef : remoteVideoRef
   const {
@@ -196,7 +201,6 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
       return;
     }
 
-    // Check if video is ready
     if (targetVideo.readyState < 2) {
       console.error('Capture failed: Video not ready');
       return;
@@ -211,8 +215,6 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
       return;
     }
 
-    // Draw video frame to canvas
-    // If the video is local, mirror the capture to match what the user sees
     if (faceDetectionTarget === 'local') {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
@@ -220,36 +222,29 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
 
     ctx.drawImage(targetVideo, 0, 0, canvas.width, canvas.height);
 
-    // Calculate ellipse dimensions for cropping
     let cropCenterX, cropCenterY, cropRadiusX, cropRadiusY;
     
     if (showPANCaptureGuide) {
-      // PAN card ellipse: cx="50%", cy="60%" - larger area for better framing
       cropCenterX = canvas.width * 0.5;
       cropCenterY = canvas.height * 0.6;
-      cropRadiusX = canvas.width * 0.35; // Increased from 0.2 to capture more
-      cropRadiusY = canvas.height * 0.50; // Increased from 0.39 to capture more
+      cropRadiusX = canvas.width * 0.28;
+      cropRadiusY = canvas.height * 0.32;
     } else {
-      // Face ellipse: cx="50%", cy="50%", rx="20%", ry="22%"
       cropCenterX = canvas.width * 0.5;
-      cropCenterY = canvas.height * 0.5;
-      cropRadiusX = canvas.width * 0.2;
-      cropRadiusY = canvas.height * 0.22;
+      cropCenterY = canvas.height * 0.42;
+      cropRadiusX = canvas.width * 0.28;
+      cropRadiusY = canvas.height * 0.38;
     }
 
-    // Create a temporary canvas for cropping to ellipse
     const croppedCanvas = document.createElement('canvas');
-    // Make the cropped canvas slightly larger for better framing
-    const padding = 20;
+    const padding = 60;
     croppedCanvas.width = cropRadiusX * 2 + padding * 2;
     croppedCanvas.height = cropRadiusY * 2 + padding * 2;
     const croppedCtx = croppedCanvas.getContext('2d');
     
     if (croppedCtx) {
-      // Clear the canvas
       croppedCtx.clearRect(0, 0, croppedCanvas.width, croppedCanvas.height);
       
-      // Create ellipse clipping path
       croppedCtx.save();
       croppedCtx.beginPath();
       croppedCtx.ellipse(
@@ -263,8 +258,6 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
       );
       croppedCtx.clip();
       
-      // Draw the portion of the original canvas inside the ellipse
-      // Adjust for the center of the original canvas
       const sourceX = cropCenterX - cropRadiusX;
       const sourceY = cropCenterY - cropRadiusY;
       
@@ -284,8 +277,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
 
       croppedCanvas.toBlob((blob) => {
         if (blob) {
-          onCapturePicture(blob);
-          // Create preview URL from cropped canvas
+          setPendingBlob(blob);
           const dataUrl = croppedCanvas.toDataURL('image/jpeg', 0.9);
           setCapturedImage(dataUrl);
         } else {
@@ -293,10 +285,9 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
         }
       }, 'image/jpeg', 0.9);
     } else {
-      // Fallback to original behavior if context creation fails
       canvas.toBlob((blob) => {
         if (blob) {
-          onCapturePicture(blob);
+          setPendingBlob(blob);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
           setCapturedImage(dataUrl);
         } else {
@@ -381,8 +372,13 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
               variant="h6"
               sx={{ color: '#fff', mb: 2, fontWeight: 'bold' }}
             >
-              Captured Image Preview
+              {isSavingPhoto ? 'Saving Selfie...' : 'Captured Image Preview'}
             </Typography>
+            {isSavingPhoto && (
+              <Box sx={{ mb: 2 }}>
+                <CircularProgress size={40} />
+              </Box>
+            )}
             <Box
               sx={{
                 position: 'relative',
@@ -410,8 +406,12 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
               <Button
                 variant="contained"
                 color="error"
+                disabled={isSavingPhoto}
                 startIcon={<CloseIcon />}
-                onClick={() => setCapturedImage(null)}
+                onClick={() => {
+                  setCapturedImage(null);
+                  setPendingBlob(null);
+                }}
                 sx={{ px: 4, py: 1.5, fontWeight: 'bold' }}
               >
                 Retake
@@ -419,11 +419,25 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
               <Button
                 variant="contained"
                 color="success"
-                startIcon={<CheckCircleIcon />}
-                onClick={() => setCapturedImage(null)}
+                disabled={isSavingPhoto}
+                onClick={async () => {
+                  if (pendingBlob && onCapturePicture) {
+                    setIsSavingPhoto(true);
+                    try {
+                      await onCapturePicture(pendingBlob);
+                    } finally {
+                      setIsSavingPhoto(false);
+                      setCapturedImage(null);
+                      setPendingBlob(null);
+                    }
+                  } else {
+                    setCapturedImage(null);
+                    setPendingBlob(null);
+                  }
+                }}
                 sx={{ px: 4, py: 1.5, fontWeight: 'bold' }}
               >
-                Use Photo
+                {isSavingPhoto ? 'Saving...' : 'Use Photo'}
               </Button>
             </Box>
           </Box>
@@ -470,8 +484,8 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
             <Box
               sx={{
                 position: 'absolute',
-                top: '50%',
-                left: '50%',
+                top: '20%',
+                left: '20%',
                 transform: 'translate(-50%, -50%)',
                 bgcolor: challengeValidated ? 'rgba(76, 175, 80, 0.9)' : 'rgba(255, 152, 0, 0.85)',
                 color: '#fff',
@@ -479,7 +493,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                 py: 1.5,
                 borderRadius: 2,
                 zIndex: 20,
-                fontSize: '1.25rem',
+                fontSize: '15px',
                 fontWeight: 'bold',
                 textAlign: 'center',
                 boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
@@ -539,12 +553,12 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
             />
 
             {/* Render PAN Outline on LOCAL video if we are the customer */}
-            {faceDetectionTarget === 'local' && (
+            {faceDetectionTarget === 'local' && isCallActive && (
               <PanOverlay visible={showPANCaptureGuide} />
             )}
 
             {/* Canvas overlay for landmarks */}
-            {effectiveShowFaceGuide && (
+            {faceDetectionTarget === 'local' && effectiveShowFaceGuide && (
               <canvas
                 ref={canvasRef}
                 style={{
@@ -624,7 +638,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                   zIndex: 20,
                   borderRadius: 2,
                   overflow: 'hidden',
-                  border: '2px solid rgba(255,255,255,0.3)',
+                  border: '2px solid rgba(1, 1, 1, 0.3)',
                   boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
                   '&:hover .pip-controls': { opacity: 1 },
                 }
@@ -652,7 +666,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
             />
 
             {/* Render PAN Outline on REMOTE video if we are the officer */}
-            {faceDetectionTarget === 'remote' && (
+            {faceDetectionTarget === 'remote' && isCallActive && (
               <Box
                 sx={{
                   position: 'absolute',
@@ -687,8 +701,8 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                     <ellipse
                       cx="49%"
                       cy="50%"
-                      rx="16%"
-                      ry="18%"
+                      rx="17%"
+                      ry="20%"
                       fill="none"
                       stroke={
                         modelsLoaded
@@ -707,51 +721,53 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                     />
                   )}
                 </svg>
-
-                <Box
-                  sx={{
-                    position: 'absolute',
-                    bottom: '15%',
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    textAlign: 'center',
-                    pointerEvents: 'none',
-                    width: '100%',
-                  }}
-                >
-                  <Typography
-                    variant="h6"
+                
+                {!showPANCaptureGuide && isCallActive && (
+                  <Box
                     sx={{
-                      color: '#fff',
-                      textShadow: '0 2px 4px rgba(0,0,0,0.8)',
-                      bgcolor: !modelsLoaded
-                        ? 'rgba(255, 152, 0, 0.9)'
-                        : (isAligned && !isBlurry && !isTooDark && !isTooBright)
-                          ? 'rgba(76, 175, 80, 0.9)'
-                          : 'rgba(244, 67, 54, 0.9)',
-                      px: 3,
-                      py: 1,
-                      borderRadius: 2,
-                      display: 'inline-block',
-                      backdropFilter: 'blur(4px)',
-                      border: '1px solid rgba(255,255,255,0.3)',
-                      transition: 'all 0.3s ease',
-                      fontSize: '1.1rem',
-                      fontWeight: 'bold',
+                      position: 'absolute',
+                      bottom: '15%',
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      textAlign: 'center',
+                      pointerEvents: 'none',
+                      width: '100%',
                     }}
                   >
-                    {!modelsLoaded ? 'INITIALIZING AI...' :
-                      isBlurry ? '❌ CAMERA LENS BLURRY' :
-                        isTooDark ? '❌ MOVE TO BRIGHTER ROOM' :
-                          isTooBright ? '❌ MOVE AWAY FROM BRIGHT LIGHT' :
-                            isAligned ? '✅ FACE ALIGNED' :
-                              '❌ ALIGN FACE IN CIRCLE'}
-                  </Typography>
+                    <Typography
+                      variant="h6"
+                      sx={{
+                        color: '#fff',
+                        textShadow: '0 2px 4px rgba(0,0,0,0.8)',
+                        bgcolor: !modelsLoaded
+                          ? 'rgba(255, 152, 0, 0.9)'
+                          : (isAligned && !isBlurry && !isTooDark && !isTooBright)
+                            ? 'rgba(76, 175, 80, 0.9)'
+                            : 'rgba(244, 67, 54, 0.9)',
+                        px: 3,
+                        py: 1,
+                        borderRadius: 2,
+                        display: 'inline-block',
+                        backdropFilter: 'blur(4px)',
+                        border: '1px solid rgba(255,255,255,0.3)',
+                        transition: 'all 0.3s ease',
+                        fontSize: '1.1rem',
+                        fontWeight: 'bold',
+                      }}
+                    >
+                      {!modelsLoaded ? 'INITIALIZING AI...' :
+                        isBlurry ? '❌ CAMERA LENS BLURRY' :
+                          isTooDark ? '❌ MOVE TO BRIGHTER ROOM' :
+                            isTooBright ? '❌ MOVE AWAY FROM BRIGHT LIGHT' :
+                              isAligned ? '✅ FACE ALIGNED' :
+                                '❌ ALIGN FACE IN CIRCLE'}
+                    </Typography>
 
-                  {!modelsLoaded && (
-                    <CircularProgress size={20} sx={{ color: '#fff', mt: 1 }} />
-                  )}
-                </Box>
+                    {!modelsLoaded && (
+                      <CircularProgress size={20} sx={{ color: '#fff', mt: 1 }} />
+                    )}
+                  </Box>
+                )}
               </Box>
             )}
 
@@ -768,7 +784,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                 zIndex: 5,
               }}
             >
-              {remoteName || 'remotess'}
+              {remoteName || 'remote'}
             </Typography>
 
             {/* PiP Controls Overlay (Only visible when as PiP) */}
@@ -804,7 +820,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
           {/* Overlays (Face Guide, Challenges) should go here, on top of both videos */}
           <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 80, zIndex: 15, pointerEvents: 'none' }}>
             {/* Swap button for Main View (Left side) */}
-            <Tooltip title="Swap Views">
+            {/* <Tooltip title="Swap Views">
               <IconButton
                 onClick={() => setIsLocalMain(!isLocalMain)}
                 sx={{
@@ -820,10 +836,10 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
               >
                 <SwapHorizIcon />
               </IconButton>
-            </Tooltip>
+            </Tooltip> */}
 
             {/* Face Guide Overlay - Always show if showFaceGuide is true (even before models load) */}
-            {effectiveShowFaceGuide && faceDetectionTarget !== "remote" && !isLocalMain && (
+            {effectiveShowFaceGuide && isCallActive && faceDetectionTarget !== "remote" && !isLocalMain && (
               <Box
                 sx={{
                   position: 'absolute',
@@ -842,8 +858,8 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                   <ellipse
                     cx="50%"
                     cy="60%"
-                    rx="15%"
-                    ry="39%"
+                    rx="18%"
+                    ry="50%"
                     fill="none"
                     stroke={modelsLoaded ? ((isAligned && !isBlurry && !isTooDark && !isTooBright) ? '#4caf50' : '#f44336') : '#ff9800'}
                     strokeWidth="4"
@@ -854,7 +870,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
                 <Box
                   sx={{
                     position: 'absolute',
-                    bottom: '15%',
+                    bottom: '-15%',
                     left: '50%',
                     transform: 'translateX(-50%)',
                     textAlign: 'center',
@@ -901,7 +917,7 @@ const VideoPanel: React.FC<VideoPanelProps> = ({
               <Box
                 sx={{
                   position: 'absolute',
-                  top: '20%',
+                  top: '10%',
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 16,

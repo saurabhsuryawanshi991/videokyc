@@ -30,9 +30,6 @@ const LoginPage: React.FC = () => {
 
   return (
     <Box component="form" onSubmit={handleSubmit}>
-      <Typography variant="h5" sx={{ mb: 3, textAlign: 'center', fontWeight: 500 }}>
-        Sign In
-      </Typography>
 
       {/* {error && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={clearError}>
@@ -42,8 +39,8 @@ const LoginPage: React.FC = () => {
 
       <TextField
         fullWidth
-        label="Email Address"
-        type="email"
+        label="Login ID"
+        type="text"
         value={email}
         onChange={(e) => setEmail(e.target.value)}
         required

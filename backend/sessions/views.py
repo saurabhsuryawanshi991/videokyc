@@ -30,6 +30,8 @@ from .serializers import (
 from users.permissions import IsBankUser, CanConductKYC, IsOwnerOrBankUser, IsAdmin
 from users.models import UserRole
 from audit.utils import log_audit
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 
 User = get_user_model()
 
@@ -118,14 +120,25 @@ class AdminSessionCreateView(generics.CreateAPIView):
         return Response(response_data, status=status.HTTP_201_CREATED)
 
 
+
+
+
 class SessionListView(generics.ListAPIView):
     """List sessions based on user role"""
     serializer_class = SessionListSerializer
     permission_classes = [IsAuthenticated]
 
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
+
     def get_queryset(self):
         user = self.request.user
-        queryset = Session.objects.all()
+
+        print(user, 'the user making the request for session list')  # Debug: Print user info
+
+        queryset = Session.objects.filter(bank_officer=user)
+        
+        print(queryset, 'initial queryset')  # Debug: Print initial queryset
         
         # Handle search query
         search_query = self.request.query_params.get('search')
@@ -137,14 +150,9 @@ class SessionListView(generics.ListAPIView):
             )
             print('Filtered queryset count:', queryset.count())
         
-        if user.is_bank_user():
-            # Bank users see all sessions
-            status_filter = self.request.query_params.get('status')
-            if status_filter:
-                queryset = queryset.filter(status=status_filter)
-        else:
-            # Customers see only their sessions
-            queryset = queryset.filter(customer=user)
+        status_filter = self.request.query_params.get('status')
+        if status_filter:
+            queryset = queryset.filter(status=status_filter)
         
         return queryset.select_related('customer', 'bank_officer')
 
@@ -171,7 +179,7 @@ class SessionDetailView(generics.RetrieveUpdateAPIView):
         instance = self.get_object()
         
         # Only allow specific fields to be updated
-        allowed_fields = ['recording_captured', 'photo_captured']
+        allowed_fields = ['recording_captured', 'photo_captured', 'pan_captured']
         update_data = {}
         
         for field in allowed_fields:
@@ -368,6 +376,7 @@ class OTPVerifyView(views.APIView):
     permission_classes = [AllowAny]
 
     def post(self, request, pk):
+        print(request , 'my data request is very clear now')
         session = get_object_or_404(Session, pk=pk)
         serializer = OTPVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -392,6 +401,8 @@ class OTPVerifyView(views.APIView):
                 expires_at=timezone.now() + timezone.timedelta(hours=2)
             )
             
+            print(session.customer.id, 'mysessioncustomerdetails')
+
             # Verify the demo OTP
             if otp.verify('123456'):
                 log_audit(
@@ -577,6 +588,7 @@ class PublicSessionConsentView(views.APIView):
 
         session.consent_given = serializer.validated_data['consent_given']
         session.consent_text = serializer.validated_data['consent_text']
+        session.current_step = "PHOTO"
         session.consent_timestamp = timezone.now()
 
         if serializer.validated_data.get('latitude'):
@@ -596,7 +608,22 @@ class PublicSessionConsentView(views.APIView):
             print(f"IP from HTTP request: {ip_from_request}")
         
         session.status = SessionStatus.WAITING
+
         session.save()
+
+        channel_layer = get_channel_layer()
+        
+        async_to_sync(channel_layer.group_send)(
+            f"kyc_{session.id}",
+            {
+                "type": "SESSION_STEP_UPDATED",
+                "current_step": "PHOTO",
+                "session": {
+                    "consent_given": True,
+                    "current_step": "PHOTO"
+                }
+            }
+        )
 
         log_audit(
             request=request,
@@ -703,12 +730,16 @@ class DLPCustomerSearchView(views.APIView):
                 'message': 'You do not have permission to search customers'
             }, status=status.HTTP_403_FORBIDDEN)
         
+        print(request.data , 'my datahfhhrhrhrhrh')
+
         serializer = DLPCustomerSearchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
+        print(serializer.validated_data, 'my validated data serialise')
+
         search_query = serializer.validated_data['search_query']
         search_type = serializer.validated_data.get('search_type', 'email')
-        
+
         # Get origin from request headers for database selection
         origin = request.headers.get('Origin') or request.META.get('HTTP_ORIGIN', '')
         
@@ -736,6 +767,188 @@ class DLPCustomerSearchView(views.APIView):
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+class BulkImportDLPCustomersView(views.APIView):
+    """
+    Import customers from DLP2 into SQLite by assigntoid.
+    POST with optional body: {"assignto_ids": [4594, 4578, 4569, 4573]}
+    Uses the default list when body is omitted.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        loginid = request.data.get('email', None)
+
+        from .dlp2_service import get_user_id_from_az_user
+
+        user_id = get_user_id_from_az_user(loginid)
+
+        DEFAULT_ASSIGNTO_IDS = [4594, 4578, 4569, 4573]
+
+        assignto_ids = [user_id] if user_id else DEFAULT_ASSIGNTO_IDS
+
+        if request.user.role not in [UserRole.ADMIN, UserRole.BANK_SUPERVISOR]:
+            return Response({
+                'success': False,
+                'message': 'Only admins and bank supervisors can import customers'
+            }, status=status.HTTP_403_FORBIDDEN)
+
+        # assignto_ids = request.data.get('assignto_ids', self.DEFAULT_ASSIGNTO_IDS)
+        if not isinstance(assignto_ids, list) or not assignto_ids:
+            return Response({'success': False, 'message': 'assignto_ids must be a non-empty list'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        origin = request.headers.get('Origin') or request.META.get('HTTP_ORIGIN', '')
+
+        from .dlp2_service import fetch_customers_by_assignto
+        customers = fetch_customers_by_assignto(assignto_ids, origin)
+
+        if not customers:
+            return Response({
+                'success': False,
+                'message': 'No customers found in DLP2 for the given assigntoid values or connection failed',
+                'imported': 0,
+                'updated': 0,
+            })
+
+        from .email_service import send_session_invitation_email
+
+        active_statuses = [
+            SessionStatus.SCHEDULED,
+            SessionStatus.WAITING,
+            SessionStatus.IN_PROGRESS,
+            SessionStatus.VERIFICATION_PENDING,
+        ]
+
+        imported_count = 0
+        updated_count = 0
+        skipped_count = 0
+        session_created_count = 0
+        session_skipped_count = 0
+        errors = []
+
+        for c in customers:
+            email = (c.get('email') or '').strip()
+            first_name = (c.get('first_name') or '').strip()
+            last_name = (c.get('last_name') or '').strip()
+            mobile = (c.get('mobile') or '').strip()
+            application_id = str(c.get('application_id') or '')
+
+            if not email:
+                continue
+
+            # Skip only when ALL FOUR fields already match (AND condition)
+            if User.objects.filter(
+                email=email,
+                phone=mobile,
+                first_name=first_name,
+                last_name=last_name,
+            ).exists():
+                skipped_count += 1
+                # Still try to create a session for already-existing customers
+                try:
+                    existing_user = User.objects.get(email=email)
+                    if not Session.objects.filter(customer=existing_user, bank_officer=request.user).exists():
+                        session = Session.objects.create(
+                            customer=existing_user,
+                            bank_officer=request.user,
+                            status=SessionStatus.SCHEDULED,
+                            scheduled_at=None,
+                        )
+                        otp = SessionOTP.generate_otp(session, existing_user.email)
+                        send_session_invitation_email(session, otp)
+                        log_audit(
+                            request=request,
+                            action='SESSION_CREATED_BY_ADMIN',
+                            user=request.user,
+                            session=session,
+                            metadata={
+                                'session_id': str(session.id),
+                                'customer_id': str(existing_user.id),
+                                'customer_email': existing_user.email,
+                                'created_by': request.user.email,
+                                'bulk_import': True,
+                            }
+                        )
+                        session_created_count += 1
+                    else:
+                        session_skipped_count += 1
+                except Exception as e:
+                    errors.append({'email': email, 'error': f'session error: {str(e)}'})
+                continue
+
+            try:
+                user, created = User.objects.get_or_create(
+                    email=email,
+                    defaults={
+                        'first_name': first_name,
+                        'last_name': last_name,
+                        'phone': mobile,
+                        'application_id': application_id,
+                        'role': UserRole.CUSTOMER,
+                        'imported_from_crm': True,
+                        'is_active': True,
+                    }
+                )
+                if created:
+                    user.set_unusable_password()
+                    user.save(update_fields=['password'])
+                    imported_count += 1
+                else:
+                    User.objects.filter(pk=user.pk).update(
+                        first_name=first_name or user.first_name,
+                        last_name=last_name or user.last_name,
+                        phone=mobile or user.phone,
+                        application_id=application_id or user.application_id,
+                        imported_from_crm=True,
+                    )
+                    updated_count += 1
+
+                # Create a KYC session for this customer if none is active
+                if not Session.objects.filter(customer=user, bank_officer=request.user, status__in=active_statuses).exists():
+                    session = Session.objects.create(
+                        customer=user,
+                        bank_officer=request.user,
+                        status=SessionStatus.SCHEDULED,
+                        scheduled_at=None,
+                    )
+                    otp = SessionOTP.generate_otp(session, user.email)
+                    send_session_invitation_email(session, otp)
+                    log_audit(
+                        request=request,
+                        action='SESSION_CREATED_BY_ADMIN',
+                        user=request.user,
+                        session=session,
+                        metadata={
+                            'session_id': str(session.id),
+                            'customer_id': str(user.id),
+                            'customer_email': user.email,
+                            'created_by': request.user.email,
+                            'bulk_import': True,
+                        }
+                    )
+                    session_created_count += 1
+                else:
+                    session_skipped_count += 1
+
+            except Exception as e:
+                errors.append({'email': email, 'error': str(e)})
+
+        return Response({
+            'success': True,
+            'message': (
+                f'Import complete: {imported_count} new, {updated_count} updated, {skipped_count} skipped. '
+                f'Sessions: {session_created_count} created, {session_skipped_count} already had active session.'
+            ),
+            'imported': imported_count,
+            'updated': updated_count,
+            'skipped': skipped_count,
+            'total_from_dlp2': len(customers),
+            'sessions_created': session_created_count,
+            'sessions_skipped': session_skipped_count,
+            'errors': errors,
+        })
+
+
 class SessionActionLogView(generics.ListAPIView):
     """Get action logs for a session"""
     serializer_class = SessionActionLogSerializer
@@ -749,7 +962,9 @@ class SessionActionLogView(generics.ListAPIView):
         logger.info(f'Fetching action logs for session: {session_id}')
         logs = SessionActionLog.objects.filter(
             session_id=session_id
-        ).order_by('created_at')  # Chronological order for timeline
+        ).exclude(
+            action="SESSION_STARTED"
+        ).order_by('-created_at')  # Chronological order for timeline
         print(f'Found {logs.count()} action logs for session: {session_id}')
         logger.info(f'Found {logs.count()} action logs for session: {session_id}')
         return logs

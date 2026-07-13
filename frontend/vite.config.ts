@@ -29,13 +29,13 @@ export default defineConfig({
     },
 
     proxy: {
-      '/api': {
+       '/kycvideocall/api': {
         target: 'https://localhost:9000',
         changeOrigin: true,
         secure: false,
       },
 
-      '/ws': {
+      '/kycvideocall/ws': {
         target: 'wss://localhost:9000',
         ws: true,
         secure: false,

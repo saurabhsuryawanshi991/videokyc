@@ -17,6 +17,8 @@ from .face_match_service import compare_faces
 from sessions.models import Session, SessionActionLog
 from audit.utils import log_audit
 import logging
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +124,7 @@ class FaceMatchView(views.APIView):
             session.face_matched = face_matched
             session.face_match_score = face_match_score
             session.photo_captured = True
-            
+
             from django.db import connection, reset_queries
             reset_queries()
 
@@ -196,7 +198,7 @@ class FaceMatchView(views.APIView):
 
 
 class PhotoCaptureView(views.APIView):
-    """Capture and save photo to media/photo folder"""
+    """Capture and save photo to media/photo folder or DMS"""
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
 
@@ -219,7 +221,6 @@ class PhotoCaptureView(views.APIView):
         
         customer = session.customer
         
-        print(customer, 'this is the customer of the session')
 
         # Verify customer exists
         if not customer:
@@ -235,28 +236,76 @@ class PhotoCaptureView(views.APIView):
                 'error': 'No photo provided'
             }, status=status.HTTP_400_BAD_REQUEST)
         
-        upload_dir = os.path.join(settings.MEDIA_ROOT, 'photo')
-        os.makedirs(upload_dir, exist_ok=True)
+        # Check if customer was imported from CRM and has application_id
+        use_dms = customer.imported_from_crm and customer.application_id
+        dms_id = None
         
-        # Generate unique filename with customer name
-        try:
-            customer_name = f"{customer.first_name}_{customer.last_name}".replace(' ', '_')
-        except Exception:
-            customer_name = "unknown"
+        if use_dms:
+            # Upload to DMS instead of local storage
+            try:
+                from utils.dms_service import DMSService
+                
+                # Read photo content
+                photo_content = photo.read()
+                
+                # Generate file name
+                try:
+                    customer_name = f"{customer.first_name}_{customer.last_name}".replace(' ', '_')
+                except Exception:
+                    customer_name = "unknown"
+                
+                file_ext = os.path.splitext(photo.name)[1] or '.jpg'
+                file_name = f"{photo_type.lower()}_{customer.application_id}_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
+                
+                # Upload to DMS
+                if photo_type == 'SELFIE':
+                    dms_result = DMSService.upload_selfie(photo_content, file_name, customer.application_id)
+                    dms_id = dms_result.get('dms_id')
+                    # Save DMS ID to customer
+                    customer.dms_selfie_id = dms_id
+                    customer.save(update_fields=['dms_selfie_id'])
+                elif photo_type == 'PANCARD':
+                    dms_result = DMSService.upload_pan_card(photo_content, file_name, customer.application_id)
+                    dms_id = dms_result.get('dms_id')
+                    # Save DMS ID to customer
+                    customer.dms_pan_id = dms_id
+                    customer.save(update_fields=['dms_pan_id'])
+                
+                logger.info(f"Photo uploaded to DMS: {photo_type} -> DMS ID: {dms_id} for customer {customer.email}")
+                
+                # Still create local record for tracking
+                file_size = len(photo_content)
+                file_path = f"dms://{dms_id}"
+                
+            except Exception as dms_error:
+                logger.error(f"DMS upload failed, falling back to local storage: {str(dms_error)}")
+                use_dms = False
+                dms_id = None
         
-        # Get photo_type from serializer
-        photo_type = serializer.validated_data.get('photo_type', 'SELFIE')
-        
-        file_ext = os.path.splitext(photo.name)[1]
-        file_name = f"photo_{session.id}_{customer_name}_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
-        file_path = os.path.join(upload_dir, file_name)
-        
-        # Get file size
-        file_size = photo.size
-        
-        with open(file_path, 'wb+') as destination:
-            for chunk in photo.chunks():
-                destination.write(chunk)
+        if not use_dms:
+            # Local storage fallback
+            upload_dir = os.path.join(settings.MEDIA_ROOT, 'photo')
+            os.makedirs(upload_dir, exist_ok=True)
+            
+            # Generate unique filename with customer name
+            try:
+                customer_name = f"{customer.first_name}_{customer.last_name}".replace(' ', '_')
+            except Exception:
+                customer_name = "unknown"
+            
+            # Get photo_type from serializer
+            photo_type = serializer.validated_data.get('photo_type', 'SELFIE')
+            
+            file_ext = os.path.splitext(photo.name)[1]
+            file_name = f"photo_{session.id}_{customer_name}_{timezone.now().strftime('%Y%m%d_%H%M%S')}{file_ext}"
+            file_path = os.path.join(upload_dir, file_name)
+            
+            # Get file size
+            file_size = photo.size
+            
+            with open(file_path, 'wb+') as destination:
+                for chunk in photo.chunks():
+                    destination.write(chunk)
         
         # Create SessionPhoto database record
         from django.db import connection, reset_queries
@@ -304,7 +353,24 @@ class PhotoCaptureView(views.APIView):
         
         # Update session photo_captured flag
         session.photo_captured = True
-        session.save(update_fields=['photo_captured'])
+
+        session.current_step = "PAN"
+
+        session.save(update_fields=['photo_captured', 'current_step'])
+
+        channel_layer = get_channel_layer()
+        
+        async_to_sync(channel_layer.group_send)(
+            f"kyc_{session.id}",
+            {
+                "type": "SESSION_STEP_UPDATED",
+                "current_step": "PAN",
+                "session": {
+                    "photo_captured": True,
+                    "current_step": "PAN"
+                }
+            }
+        )
         
         # Create action log for photo capture
         try:
@@ -323,15 +389,24 @@ class PhotoCaptureView(views.APIView):
             print(f"FAILED TO CREATE ACTION LOG: {str(e)}")
             logger.error(f"Failed to create action log: {str(e)}")
         
-        relative_path = f"photo/{file_name}"
-        
-        return Response({
+        # Build response data
+        response_data = {
             'success': True,
             'message': 'Photo captured successfully',
             'photo_id': str(session_photo.id),
-            'photo_path': relative_path,
-            'photo_url': f"/media/photo/{file_name}"
-        })
+        }
+        
+        if use_dms and dms_id:
+            response_data['photo_path'] = f"dms://{dms_id}"
+            response_data['photo_url'] = f"dms://{dms_id}"
+            response_data['dms_id'] = dms_id
+            response_data['dms_source'] = True
+        else:
+            relative_path = f"photo/{file_name}"
+            response_data['photo_path'] = relative_path
+            response_data['photo_url'] = f"/media/photo/{file_name}"
+        
+        return Response(response_data)
 
 
 class VerificationSummaryView(views.APIView):
@@ -583,100 +658,89 @@ class PANExtractAndMatchView(views.APIView):
             }, status=status.HTTP_400_BAD_REQUEST)
         
         try:
-            session = Session.objects.get(id=session_id)
+            session = Session.objects.select_related('customer').get(id=session_id)
         except Session.DoesNotExist:
             return Response({
                 'success': False,
                 'message': 'Session not found'
             }, status=status.HTTP_404_NOT_FOUND)
         
-        # Get the latest selfie photo
-        selfie_photo = SessionPhoto.objects.filter(
-            session=session,
-            photo_type=PhotoType.SELFIE
-        ).order_by('-created_at').first()
+        customer = session.customer
+        selfie_file_path = None
+        pan_file_path = None
+        selfie_content = None
+        pan_content = None
         
-        if not selfie_photo:
-            # Try LIVE_CAPTURE as fallback
-            selfie_photo = SessionPhoto.objects.filter(
-                session=session,
-                photo_type=PhotoType.LIVE_CAPTURE
-            ).order_by('-created_at').first()
+        # Check if customer has DMS IDs for selfie and PAN
+        use_dms = customer.imported_from_crm and customer.application_id and (customer.dms_selfie_id or customer.dms_pan_id)
         
-        if not selfie_photo:
-            return Response({
-                'success': False,
-                'message': 'No selfie photo found for this session. Please capture a selfie first.'
-            }, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get the PAN card photo - check both PANCARD and IDVerification
-        pan_photo = SessionPhoto.objects.filter(
-            session=session,
-            photo_type=PhotoType.PANCARD,
-            file_path__contains="pancard_bankusercap"
-        ).order_by('-created_at').first()
-        
-        if not pan_photo:
-            # Try to get from IDVerification as fallback
-            id_verification = IDVerification.objects.filter(
-                session=session,
-                id_type='PAN'
-            ).first()
-            
-            if id_verification and id_verification.document_image_path:
-                pan_file_path = id_verification.document_image_path
-            else:
-                return Response({
-                    'success': False,
-                    'message': 'No PAN card photo found for this session. Please upload PAN card first.'
-                }, status=status.HTTP_400_BAD_REQUEST)
-        else:
-            pan_file_path = pan_photo.file_path
-        
-        # Call the external PAN extraction and match API
-        try:
-            from .pan_extraction_match_service import get_pan_extraction_match_service
-            pan_service = get_pan_extraction_match_service()
-            
-            result = pan_service.extract_and_match(
-                pan_file_path=pan_file_path,
-                selfie_file_path=selfie_photo.file_path
-            )
-            
-            if result:
-                # Extract relevant data from the response
-                pan_data = result.get('pan_data', {})
-                match_percentage = result.get('match_percentage', 0)
+
+        if use_dms:
+
+            # Download images from DMS
+            try:
+                from utils.dms_service import DMSService
                 
-                # Determine if matched based on threshold
-                threshold = settings.VIDEOKYC_SETTINGS.get('FACE_MATCH_THRESHOLD', 0.6)
-                face_matched = match_percentage >= (threshold * 100)  # Convert threshold to percentage
+                # Download selfie from DMS if available
+                if customer.dms_selfie_id:
+                    selfie_content, _ = DMSService.download_document(customer.dms_selfie_id)
+                    logger.info(f"Downloaded selfie from DMS: {customer.dms_selfie_id}")
                 
-                # Update session with face match result
-                session.face_matched = face_matched
-                session.face_match_score = match_percentage / 100.0  # Convert to 0-1 scale
-                session.save()
+                # Download PAN from DMS if available
+                if customer.dms_pan_id:
+                    pan_content, _ = DMSService.download_document(customer.dms_pan_id)
+                    logger.info(f"Downloaded PAN from DMS: {customer.dms_pan_id}")
+
+                import base64
+                selfie_base64 = base64.b64encode(selfie_content).decode('utf-8')
+                pan_base64 = base64.b64encode(pan_content).decode('utf-8')
                 
-                # Log the audit
-                log_audit(
-                    request=request,
-                    action='PAN_EXTRACT_AND_MATCH',
-                    user=request.user,
-                    session=session,
-                    metadata={
-                        'pan_number': pan_data.get('PAN_NUMBER'),
-                        'name': pan_data.get('NAME'),
-                        'match_percentage': match_percentage,
-                        'face_matched': face_matched
-                    }
+                from .pan_extraction_match_service import get_pan_extraction_match_service
+                pan_service_match = get_pan_extraction_match_service()
+
+                result = pan_service_match.extract_and_match_base64(
+                    pan_base64=pan_base64,
+                    selfie_base64=selfie_base64
                 )
-                
-                # Create action log for PAN face match
-                try:
-                    SessionActionLog.objects.create(
+
+
+                if result:
+                    # Extract relevant data from the response
+                    pan_data = result.get('pan_data', {})
+                    match_percentage = result.get('match_percentage', 0)
+                    
+                    # Determine if matched based on threshold
+                    threshold = settings.VIDEOKYC_SETTINGS.get('FACE_MATCH_THRESHOLD', 0.6)
+                    face_matched = match_percentage >= (threshold * 100)  # Convert threshold to percentage
+                    
+                    # Update session with face match result
+                    session.face_matched = face_matched
+                    session.face_match_score = match_percentage / 100.0  # Convert to 0-1 scale
+                    
+                    session.current_step = "MOVEMENT"
+
+                    session.save()
+
+                    channel_layer = get_channel_layer()
+                    
+                    async_to_sync(channel_layer.group_send)(
+                        f"kyc_{session.id}",
+                        {
+                            "type": "SESSION_STEP_UPDATED",
+                            "current_step": "MOVEMENT",
+                            "session": {
+                                "FACE": True,
+                                "current_step": "MOVEMENT"
+                            }
+                        }
+                    )        
+                    
+                    # Log the audit
+                    log_audit(
+                        request=request,
+                        action='PAN_EXTRACT_AND_MATCH',
+                        user=request.user,
                         session=session,
-                        action='PAN_FACE_MATCHED',
-                        description=f'PAN face match result: {"Matched" if face_matched else "Not matched"} - Score: {match_percentage:.2f}%',
                         metadata={
                             'pan_number': pan_data.get('PAN_NUMBER'),
                             'name': pan_data.get('NAME'),
@@ -684,37 +748,215 @@ class PANExtractAndMatchView(views.APIView):
                             'face_matched': face_matched
                         }
                     )
-                except Exception as e:
-                    logger.error(f"Failed to create action log: {str(e)}")
-                
-                return Response({
-                    'success': True,
-                    'face_matched': face_matched,
-                    'match_percentage': match_percentage,
-                    'pan_data': {
-                        'pan_number': pan_data.get('PAN_NUMBER'),
-                        'name': pan_data.get('NAME'),
-                        'fathers_name': pan_data.get('FATHERS_NAME'),
-                        'dob': pan_data.get('DOB'),
-                        'first_name': pan_data.get('FIRST_NAME'),
-                        'middle_name': pan_data.get('MIDDLE_NAME'),
-                        'last_name': pan_data.get('LAST_NAME'),
-                        'birth_year': pan_data.get('BIRTH_YEAR'),
-                        'birth_month': pan_data.get('BIRTH_MONTH'),
-                        'birth_day': pan_data.get('BIRTH_DAY'),
-                        'type_of_pan': pan_data.get('TYPE_OF_PAN')
-                    }
-                })
-            else:
+                    
+                    # Create action log for PAN face match
+                    try:
+                        SessionActionLog.objects.create(
+                            session=session,
+                            action='PAN_FACE_MATCHED',
+                            description=f'PAN face match result: {"Matched" if face_matched else "Not matched"} - Score: {match_percentage:.2f}%',
+                            metadata={
+                                'pan_number': pan_data.get('PAN_NUMBER'),
+                                'name': pan_data.get('NAME'),
+                                'match_percentage': match_percentage,
+                                'face_matched': face_matched
+                            }
+                        )
+                    except Exception as log_e:
+                        logger.error(f"Failed to create action log: {str(log_e)}")
+                    
+                    return Response({
+                        'success': True,
+                        'face_matched': face_matched,
+                        'match_percentage': match_percentage,
+                        'pan_data': {
+                            'pan_number': pan_data.get('PAN_NUMBER'),
+                            'name': pan_data.get('NAME'),
+                            'fathers_name': pan_data.get('FATHERS_NAME'),
+                            'dob': pan_data.get('DOB'),
+                            'first_name': pan_data.get('FIRST_NAME'),
+                            'middle_name': pan_data.get('MIDDLE_NAME'),
+                            'last_name': pan_data.get('LAST_NAME'),
+                            'birth_year': pan_data.get('BIRTH_YEAR'),
+                            'birth_month': pan_data.get('BIRTH_MONTH'),
+                            'birth_day': pan_data.get('BIRTH_DAY'),
+                            'type_of_pan': pan_data.get('TYPE_OF_PAN')
+                        }
+                    })
+                else:
+                    return Response({
+                        'success': False,
+                        'message': 'PAN extraction and match API call failed'
+                    }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+             
+            except Exception as dms_error:
+                logger.error(f"DMS download failed, falling back to local storage: {str(dms_error)}")
+                use_dms = False
+        
+        if not use_dms or not selfie_content:
+
+            # Get the latest selfie photo from local storage
+            selfie_photo = SessionPhoto.objects.filter(
+                session=session,
+                photo_type=PhotoType.SELFIE
+            ).order_by('-created_at').first()
+            
+            if not selfie_photo:
+                # Try LIVE_CAPTURE as fallback
+                selfie_photo = SessionPhoto.objects.filter(
+                    session=session,
+                    photo_type=PhotoType.LIVE_CAPTURE
+                ).order_by('-created_at').first()
+            
+            if not selfie_photo:
                 return Response({
                     'success': False,
-                    'message': 'PAN extraction and match API call failed'
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                    'message': 'No selfie photo found for this session. Please capture a selfie first.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+            
+            selfie_file_path = selfie_photo.file_path
+        
+        if not use_dms or not pan_content:
+            # Get the PAN card photo - check both PANCARD and IDVerification
+            pan_photo = SessionPhoto.objects.filter(
+                session=session,
+                photo_type=PhotoType.PANCARD,
+                file_path__contains="pancard_bankusercap"
+            ).order_by('-created_at').first()
+            
+            if not pan_photo:
+                # Try to get from IDVerification as fallback
+                id_verification = IDVerification.objects.filter(
+                    session=session,
+                    id_type='PAN'
+                ).first()
                 
-        except Exception as e:
-            logger.error(f"PAN extract and match error: {str(e)}")
-            return Response({
-                'success': False,
-                'message': f'Error during PAN extraction and match: {str(e)}'
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                if id_verification and id_verification.document_image_path:
+                    pan_file_path = id_verification.document_image_path
+                else:
+                    return Response({
+                        'success': False,
+                        'message': 'No PAN card photo found for this session. Please upload PAN card first.'
+                    }, status=status.HTTP_400_BAD_REQUEST)
+            else:
+                pan_file_path = pan_photo.file_path
+        
+            # Call the external PAN extraction and match API
+            try:
+                from .pan_extraction_match_service import get_pan_extraction_match_service
+                pan_service = get_pan_extraction_match_service()
+                
+                # Use DMS content or file paths
+                if use_dms and selfie_content and pan_content:
+                    # Pass base64 encoded content to service
+                    import base64
+                    selfie_base64 = base64.b64encode(selfie_content).decode('utf-8')
+                    pan_base64 = base64.b64encode(pan_content).decode('utf-8')
+                    result = pan_service.extract_and_match_base64(
+                        pan_base64=pan_base64,
+                        selfie_base64=selfie_base64
+                    )
+                else:
+                    selfie_path = selfie_file_path if selfie_file_path else (selfie_photo.file_path if selfie_photo else None)
+                    if not selfie_path:
+                        return Response({
+                            'success': False,
+                            'message': 'No selfie photo path available'
+                        }, status=status.HTTP_400_BAD_REQUEST)
+                    result = pan_service.extract_and_match(
+                        pan_file_path=pan_file_path,
+                        selfie_file_path=selfie_path
+                    )
+                
+                if result:
+                    # Extract relevant data from the response
+                    pan_data = result.get('pan_data', {})
+                    match_percentage = result.get('match_percentage', 0)
+                    
+                    # Determine if matched based on threshold
+                    threshold = settings.VIDEOKYC_SETTINGS.get('FACE_MATCH_THRESHOLD', 0.6)
+                    face_matched = match_percentage >= (threshold * 100)  # Convert threshold to percentage
+                    
+                    # Update session with face match result
+                    session.face_matched = face_matched
+                    session.face_match_score = match_percentage / 100.0  # Convert to 0-1 scale
+                    
+                    session.current_step = "MOVEMENT"
+
+                    session.save()
+
+                    channel_layer = get_channel_layer()
+                    
+                    async_to_sync(channel_layer.group_send)(
+                        f"kyc_{session.id}",
+                        {
+                            "type": "SESSION_STEP_UPDATED",
+                            "current_step": "MOVEMENT",
+                            "session": {
+                                "FACE": True,
+                                "current_step": "MOVEMENT"
+                            }
+                        }
+                    )        
+                    
+                    # Log the audit
+                    log_audit(
+                        request=request,
+                        action='PAN_EXTRACT_AND_MATCH',
+                        user=request.user,
+                        session=session,
+                        metadata={
+                            'pan_number': pan_data.get('PAN_NUMBER'),
+                            'name': pan_data.get('NAME'),
+                            'match_percentage': match_percentage,
+                            'face_matched': face_matched
+                        }
+                    )
+                    
+                    # Create action log for PAN face match
+                    try:
+                        SessionActionLog.objects.create(
+                            session=session,
+                            action='PAN_FACE_MATCHED',
+                            description=f'PAN face match result: {"Matched" if face_matched else "Not matched"} - Score: {match_percentage:.2f}%',
+                            metadata={
+                                'pan_number': pan_data.get('PAN_NUMBER'),
+                                'name': pan_data.get('NAME'),
+                                'match_percentage': match_percentage,
+                                'face_matched': face_matched
+                            }
+                        )
+                    except Exception as log_e:
+                        logger.error(f"Failed to create action log: {str(log_e)}")
+                    
+                    return Response({
+                        'success': True,
+                        'face_matched': face_matched,
+                        'match_percentage': match_percentage,
+                        'pan_data': {
+                            'pan_number': pan_data.get('PAN_NUMBER'),
+                            'name': pan_data.get('NAME'),
+                            'fathers_name': pan_data.get('FATHERS_NAME'),
+                            'dob': pan_data.get('DOB'),
+                            'first_name': pan_data.get('FIRST_NAME'),
+                            'middle_name': pan_data.get('MIDDLE_NAME'),
+                            'last_name': pan_data.get('LAST_NAME'),
+                            'birth_year': pan_data.get('BIRTH_YEAR'),
+                            'birth_month': pan_data.get('BIRTH_MONTH'),
+                            'birth_day': pan_data.get('BIRTH_DAY'),
+                            'type_of_pan': pan_data.get('TYPE_OF_PAN')
+                        }
+                    })
+                else:
+                    return Response({
+                        'success': False,
+                        'message': 'PAN extraction and match API call failed'
+                    }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                    
+            except Exception as e:
+                logger.error(f"PAN extract and match error: {str(e)}")
+                return Response({
+                    'success': False,
+                    'message': f'Error during PAN extraction and match: {str(e)}'
+                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 

@@ -23,7 +23,7 @@ export const getIPAddress = (): Promise<string | null> => {
       if (resolved || !event.candidate) return;
 
       const candidate = event.candidate.candidate;
-      console.log('ICE candidate:', candidate);
+      
       
       // Match IPv4 address pattern - more comprehensive regex
       // This matches both local and public IPs
@@ -31,7 +31,7 @@ export const getIPAddress = (): Promise<string | null> => {
 
       if (ipMatch) {
         const ip = ipMatch[1];
-        console.log('IP found:', ip);
+
         // Filter out local/private IPs if needed, but include for now
         if (!ip.startsWith('127.') && !ip.startsWith('0.')) {
           resolved = true;
@@ -43,11 +43,11 @@ export const getIPAddress = (): Promise<string | null> => {
     };
 
     pc.onicegatheringstatechange = () => {
-      console.log('ICE gathering state:', pc.iceGatheringState);
+      
       if (resolved) return;
       
       if (pc.iceGatheringState === 'complete') {
-        console.log('ICE gathering complete, no IP found');
+      
         resolve(null);
         pc.close();
       }
@@ -58,7 +58,6 @@ export const getIPAddress = (): Promise<string | null> => {
     // Create offer to trigger ICE candidate gathering
     pc.createOffer()
       .then(offer => {
-        console.log('Created offer, setting local description...');
         return pc.setLocalDescription(offer);
       })
       .catch((err) => {

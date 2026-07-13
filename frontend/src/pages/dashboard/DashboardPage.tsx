@@ -81,6 +81,8 @@ const DashboardPage: React.FC = () => {
   const { sessions, isLoading } = useAppSelector((state) => state.sessions);
   const [stats, setStats] = useState({ total: 0, pending: 0, approved: 0, rejected: 0 });
 
+  console.log(user, 'the user object in the dashboard page');
+
   useEffect(() => {
     dispatch(fetchSessions({}));
   }, [dispatch]);
@@ -96,7 +98,7 @@ const DashboardPage: React.FC = () => {
     }
   }, [sessions]);
 
-  const recentSessions = sessions.slice(0, 5);
+  const recentSessions = sessions ? sessions.slice(0, 5) : [];
 
   return (
     <Box>

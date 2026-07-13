@@ -19,10 +19,11 @@ def select_db_config(origin: Optional[str] = None) -> Dict[str, str]:
     Returns:
         Dictionary with database connection details
     """
+
     if not origin:
         # Fallback to DLP2 (LOCAL) configuration
         return {
-            'server': os.getenv('DLP2_HOST', '192.168.0.180\\mssqlserver2019'),
+            'server': os.getenv('DLP2_HOST', '192.168.0.180\mssqlserver2019'),
             'user': os.getenv('DLP2_USER', 'dlp'),
             'password': os.getenv('DLP2_PASSWORD', 'Secure#9922$'),
             'database': os.getenv('DLP2_NAME', 'gold_8_dlp2'),
@@ -33,13 +34,14 @@ def select_db_config(origin: Optional[str] = None) -> Dict[str, str]:
         from urllib.parse import urlparse
         parsed = urlparse(origin)
         hostname = parsed.hostname or parsed.path
+        print(parsed.hostname, 'the parsed hostname for the dlp2 connection')
     except Exception:
         hostname = origin
 
     # LOCAL + UAT (myuat.crmnextlab.com or localhost)
     if 'myuat.crmnextlab.com' in hostname or hostname == 'localhost':
         return {
-            'server': os.getenv('DLP2_HOST', '192.168.0.180\\mssqlserver2019'),
+            'server': os.getenv('DLP2_HOST', '192.168.0.180\mssqlserver2019'),
             'user': os.getenv('DLP2_USER', 'dlp'),
             'password': os.getenv('DLP2_PASSWORD', 'Secure#9922$'),
             'database': os.getenv('DLP2_NAME', 'gold_8_dlp2'),
@@ -94,6 +96,8 @@ def search_customers_from_dlp2(
         
         db_config = select_db_config(origin)
         
+        print(db_config['server'], db_config['user'], db_config['database'], db_config['password'], 'the db config for the dlp2 connection' )
+
         connection_string = (
             f"DRIVER={{ODBC Driver 17 for SQL Server}};"
             f"SERVER={db_config['server']};"
@@ -107,15 +111,16 @@ def search_customers_from_dlp2(
         
         # Build query based on search type
         if search_type == 'mobile':
+            print('searching by mobile number is valid and quinox')
             query = """
-                SELECT *
+                SELECT
                     ApplicationId,
                     FirstName,
                     LastName,
                     Email,
-                    Mobile
+                    Phone
                 FROM Application
-                WHERE Mobile LIKE ?
+                WHERE Phone LIKE ?
             """
             search_pattern = f"{search_query}%"
             cursor.execute(query, (search_pattern,))
@@ -126,7 +131,7 @@ def search_customers_from_dlp2(
                     FirstName,
                     LastName,
                     Email,
-                    Mobile
+                    Phone
                 FROM Application
                 WHERE Email LIKE ?
             """
@@ -143,15 +148,13 @@ def search_customers_from_dlp2(
                 'first_name': row.FirstName or '',
                 'last_name': row.LastName or '',
                 'email': row.Email or '',
-                'mobile': row.Mobile or ''
+                'mobile': row.Phone or ''
             })
         
         cursor.close()
         conn.close()
         
         logger.info(f"DLP2 search for '{search_query}' returned {len(results)} results")
-        
-        print(results, 'results for the return of the data clash mahshsh')
         
         return results
         
@@ -161,3 +164,134 @@ def search_customers_from_dlp2(
     except Exception as e:
         logger.error(f"DLP2 database error: {str(e)}")
         return []
+
+
+def fetch_customers_by_assignto(
+    assignto_ids: list,
+    origin: Optional[str] = None,
+) -> list:
+    """
+    Fetch customers from DLP2 application table filtered by assigntoid.
+    Only returns rows where both email and mobile are not null.
+    """
+
+    try:
+        import pyodbc
+
+        db_config = select_db_config(origin)
+
+        connection_string = (
+            f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+            f"SERVER={db_config['server']};"
+            f"UID={db_config['user']};"
+            f"PWD={db_config['password']};"
+            f"DATABASE={db_config['database']};"
+        )
+
+        conn = pyodbc.connect(connection_string, timeout=30)
+        cursor = conn.cursor()
+
+        # Ensure single ID handling (since you expect only one)
+        if not assignto_ids:
+            logger.warning("Empty assignto_ids received")
+            return []
+
+        assignto_id = assignto_ids[0]
+
+        print(assignto_ids, assignto_id, "assignto_id used for query")
+
+        query = """
+            SELECT
+                ApplicationId,
+                FirstName,
+                LastName,
+                Email,
+                Mobile
+            FROM application
+            WHERE assigntoid = ?
+              AND email IS NOT NULL
+        """
+
+        cursor.execute(query, (assignto_id,))
+
+        print(query, "this is the query executed")
+
+        results = []
+        for row in cursor.fetchall():
+            results.append({
+                'application_id': row.ApplicationId,
+                'first_name': row.FirstName or '',
+                'last_name': row.LastName or '',
+                'email': row.Email or '',
+                'mobile': row.Mobile or '',
+            })
+
+        cursor.close()
+        conn.close()
+
+        logger.info(f"DLP2 assignto fetch returned {len(results)} results")
+        return results
+
+    except ImportError:
+        logger.error("pyodbc not installed")
+        return []
+
+    except Exception as e:
+        logger.error(f"DLP2 fetch_customers_by_assignto error: {str(e)}")
+        return []
+
+
+def get_user_id_from_az_user(login_id: str, origin: Optional[str] = None) -> Optional[int]:
+    """
+    Get UserID from az_user table where LoginID = <login_id>.
+    
+    Args:
+        login_id: The login ID (email) to search for
+        origin: The origin URL for database selection
+        
+    Returns:
+        UserID as integer if found, None otherwise
+    """
+    try:
+        import pyodbc
+        
+        db_config = select_db_config(origin)
+        
+        connection_string = (
+            f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+            f"SERVER={db_config['server']};"
+            f"UID={db_config['user']};"
+            f"PWD={db_config['password']};"
+            f"DATABASE={db_config['database']};"
+        )
+        
+        conn = pyodbc.connect(connection_string, timeout=30)
+        cursor = conn.cursor()
+        
+        # Query az_user table for UserID where LoginID = ?
+        query = """
+            SELECT UserID
+            FROM az_user
+            WHERE LoginID = ?
+        """
+        
+        cursor.execute(query, (login_id,))
+        row = cursor.fetchone()
+        
+        cursor.close()
+        conn.close()
+        
+        if row:
+            user_id = row.UserID
+            logger.info(f"Found UserID {user_id} for LoginID {login_id}")
+            return user_id
+        else:
+            logger.warning(f"No UserID found for LoginID {login_id}")
+            return None
+            
+    except ImportError:
+        logger.error("pyodbc not installed")
+        return None
+    except Exception as e:
+        logger.error(f"DLP2 database error in get_user_id_from_az_user: {str(e)}")
+        return None
